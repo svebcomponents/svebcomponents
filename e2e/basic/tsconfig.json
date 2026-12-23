@@ -1,4 +1,7 @@
 {
   "extends": "@svebcomponents/typescript-config/node",
+  "compilerOptions": {
+    "rootDir": "."
+  },
   "include": ["src", "test", "vitest.config.ts"]
 }

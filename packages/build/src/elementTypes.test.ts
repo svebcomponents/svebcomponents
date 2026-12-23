@@ -1,12 +1,13 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   analyzeComponentFiles,
   buildManifest,
   classNameFromTag,
+  emitManifest,
   findComponentSources,
 } from "./manifest.js";
 import {
@@ -15,6 +16,7 @@ import {
   renderCoreDeclarations,
   renderSvelteAugmentation,
   requiresSvelte,
+  warnAboutExposure,
 } from "./elementTypes.js";
 
 let workspace: string;
@@ -98,6 +100,63 @@ describe("findComponentSources", () => {
     ]);
   });
 
+  it("ignores comments, type-only imports, and markup that look like imports", async () => {
+    await writeComponent(
+      "Real.svelte",
+      '<svelte:options customElement="a-el" />',
+    );
+    await writeComponent(
+      "Unused.svelte",
+      '<svelte:options customElement="b-el" />',
+    );
+    await writeComponent(
+      "Main.svelte",
+      `<script lang="ts">
+      // import "./Unused.svelte";
+      import type Unused from "./Unused.svelte";
+      import "./Real.svelte";
+    </script><p>import "./Unused.svelte"</p>`,
+    );
+    const sources = await findComponentSources(workspace, [
+      { entry: "src/Main.svelte" },
+    ]);
+    expect(sources.map((source) => path.basename(source))).toEqual([
+      "Main.svelte",
+      "Real.svelte",
+    ]);
+  });
+
+  it("combines array and named entries and follows runtime re-exports only", async () => {
+    await writeComponent(
+      "Main.svelte",
+      '<script>import "./barrel.js";</script>',
+    );
+    for (const name of ["Other", "Static", "Lazy", "Required", "TypeOnly"]) {
+      await writeComponent(`${name}.svelte`, "<p>widget</p>");
+    }
+    await writeComponent(
+      "barrel.ts",
+      `
+      export * from "./Static.svelte";
+      export { type Props } from "./TypeOnly.svelte";
+      export const lazy = () => import("./Lazy.svelte");
+      const required = require("./Required.svelte");
+    `,
+    );
+    const sources = await findComponentSources(workspace, [
+      { entry: ["src/Main.svelte"] },
+      { entry: { other: "src/Other.svelte", main: "src/Main.svelte" } },
+      {},
+    ]);
+    expect(sources.map((source) => path.basename(source))).toEqual([
+      "Lazy.svelte",
+      "Main.svelte",
+      "Other.svelte",
+      "Required.svelte",
+      "Static.svelte",
+    ]);
+  });
+
   it("leaves out a component the entry never imports", async () => {
     await writeComponent("A.svelte", `<svelte:options customElement="a-el" />`);
     await fs.writeFile(
@@ -146,6 +205,38 @@ describe("analyzeComponentFiles", () => {
     await writeComponent("Element.svelte", BUTTON);
     const [component] = await analyzeWorkspace();
     expect(component?.path).toBe("src/Element.svelte");
+  });
+});
+
+describe("emitManifest", () => {
+  it.each(["hard link", "symlink"])(
+    "replaces an existing %s without modifying its target",
+    async (kind) => {
+      await writeComponent("Widget.svelte", BUTTON);
+      const target = path.join(workspace, "other.json");
+      const manifest = path.join(workspace, "custom-elements.json");
+      await fs.writeFile(target, "untouched");
+      if (kind === "hard link") await fs.link(target, manifest);
+      else await fs.symlink(target, manifest);
+
+      await emitManifest(workspace, [{ entry: "src/Widget.svelte" }]);
+
+      expect(await fs.readFile(target, "utf8")).toBe("untouched");
+      expect(await fs.readFile(manifest, "utf8")).toContain("my-button");
+      expect((await fs.lstat(manifest)).isFile()).toBe(true);
+    },
+  );
+
+  it("removes staged files when a manifest cannot be replaced", async () => {
+    await writeComponent("Widget.svelte", BUTTON);
+    await fs.mkdir(path.join(workspace, "custom-elements.json"));
+    await expect(
+      emitManifest(workspace, [{ entry: "src/Widget.svelte" }]),
+    ).rejects.toThrow();
+    expect((await fs.readdir(workspace)).sort()).toEqual([
+      "custom-elements.json",
+      "src",
+    ]);
   });
 });
 
@@ -220,11 +311,11 @@ describe("renderDeclarations", () => {
     expect(output).toContain("interface HTMLElementTagNameMap");
   });
 
-  it("renders the direct component module's default constructor", async () => {
+  it("renders the constructor on the default component's element property", async () => {
     await writeComponent("Element.svelte", BUTTON);
     const [component] = await analyzeWorkspace();
     expect(renderComponentDefaultExport(component!)).toBe(
-      "declare const MyButton: {\n  new (): MyButtonElement;\n};\n\nexport default MyButton;",
+      "declare const MyButton: {\n  readonly element: { new (): MyButtonElement };\n};\n\nexport default MyButton;",
     );
   });
 
@@ -263,6 +354,23 @@ describe("renderDeclarations", () => {
     // the genuine type *reference* is still qualified
     expect(output).toContain("interface MyWidget$Detail");
     expect(output).toContain("(detail: MyWidget$Detail) => void");
+  });
+
+  it("preserves member keys and qualifies type names containing dollar signs", async () => {
+    await writeComponent(
+      "Element.svelte",
+      `<svelte:options customElement="my-widget" />
+<script lang="ts">
+  type Item$Value = string;
+  type Detail = { Detail: Item$Value };
+  let { detail }: { detail: Detail } = $props();
+</script>`,
+    );
+    const output = await render();
+    expect(output).toContain(
+      "type MyWidget$Detail = { Detail: MyWidget$Item$Value };",
+    );
+    expect(output).toContain("type MyWidget$Item$Value = string;");
   });
 
   it("does not re-qualify a name a previous rewrite just introduced", async () => {
@@ -346,6 +454,50 @@ describe("renderDeclarations", () => {
     );
     expect(await render()).toContain(
       'import type { Size } from "./src/types.js";',
+    );
+  });
+
+  it("retains namespace heritage, type queries, and multiline documentation", async () => {
+    await writeComponent(
+      "Element.svelte",
+      `<svelte:options customElement="my-card" />
+<script lang="ts">
+  import type * as Shared from "./shared.js";
+  import { settings } from "config";
+  interface Details extends Shared.Base {
+    data: typeof settings.data;
+  }
+  interface Props {
+    /** First line.
+     * Second line. */
+    details: Details;
+  }
+  let { details }: Props = $props();
+</script>`,
+    );
+    const output = await render();
+    expect(output).toContain('import type * as Shared from "./src/shared.js";');
+    expect(output).toContain('import { settings } from "config";');
+    expect(output).toContain(
+      "interface MyCard$Details extends Shared.Base {\n  data: typeof settings.data;\n}",
+    );
+    expect(output).toContain(" * First line.\n   * Second line.");
+  });
+
+  it("keeps literal whitespace in multiline template types", async () => {
+    await writeComponent(
+      "Element.svelte",
+      [
+        '<svelte:options customElement="my-card" />',
+        '<script lang="ts">',
+        "  type Label = `first",
+        "    indented`;",
+        "  let { label }: { label: Label } = $props();",
+        "</script>",
+      ].join("\n"),
+    );
+    expect(await render()).toContain(
+      "type MyCard$Label = `first\n    indented`;",
     );
   });
 
@@ -665,76 +817,25 @@ describe("renderSvelteAugmentation", () => {
       "./elements.js",
     );
 
-  it("imports the element interfaces from the sibling declaration", async () => {
-    // it is its own file now, so the types it augments with have to come from
-    // somewhere — this is what lets it be loaded without the main
-    // declarations pulling in `svelte/elements` for every consumer
-    await writeComponent("Element.svelte", BUTTON);
-    expect(await render()).toContain(
-      'import type { MyButtonElement } from "./elements.js";',
-    );
-  });
-
-  it("composes HTMLAttributes so class and id keep working", async () => {
+  it("uses the sibling interfaces so local types stay in scope", async () => {
     await writeComponent("Element.svelte", BUTTON);
     const output = await render();
     expect(output).toContain(
-      'import type { HTMLAttributes as __SvebHTMLAttributes } from "svelte/elements";',
+      'import type { MyButtonElement, MyButtonAttributes, MyButtonProps, MyButtonEventHandlers } from "./elements.js";',
     );
+    expect(output).not.toContain("MyButton$ChangeDetail");
+  });
+
+  it("imports only interfaces that were emitted for a bare element", async () => {
+    await writeComponent(
+      "Element.svelte",
+      '<svelte:options customElement="bare-el" />',
+    );
+    const output = await render();
     expect(output).toContain(
-      '"my-button": __SvebHTMLAttributes<MyButtonElement> & {',
+      'import type { BareElElement } from "./elements.js";',
     );
-  });
-
-  it("exposes attributes and event handlers", async () => {
-    await writeComponent("Element.svelte", BUTTON);
-    const output = await render();
-    expect(output).toContain('"count"?: number | string;');
-    expect(output).toContain(
-      '"onchange"?: (event: CustomEvent<MyButton$ChangeDetail>) => void;',
-    );
-  });
-
-  it("keeps property-only props off the template surface", async () => {
-    await writeComponent("Element.svelte", BUTTON);
-    expect(await render()).not.toContain("onPick");
-  });
-
-  it("exposes camelCase props as properties, with their real type", async () => {
-    // a Svelte template assigns `preloadedData={value}` as a property, which is
-    // the only way to pass anything that does not survive stringification —
-    // the kebab attribute form cannot carry an object
-    await writeComponent("Element.svelte", BUTTON);
-    const output = await render();
-
-    expect(output).toContain('"preloadedData"?: MyButton$ChangeDetail;');
-  });
-
-  it("types a kebab-cased attribute as a string, not the prop's type", async () => {
-    // `preloaded-data` is not a property, so a framework writes an attribute
-    // and the object becomes "[object Object]". Offering the rich type here
-    // type-checked a value that could never arrive intact.
-    await writeComponent("Element.svelte", BUTTON);
-    const output = await render();
-
-    expect(output).toContain('"preloaded-data"?: string;');
-    expect(output).not.toContain('"preloaded-data"?: MyButton$ChangeDetail');
-  });
-
-  it("keeps the prop's type on an attribute whose name is also the prop name", async () => {
-    // `count` kebab-cases to itself, so `count={5}` assigns the property
-    await writeComponent("Element.svelte", BUTTON);
-
-    expect(await render()).toContain('"count"?: number | string;');
-  });
-
-  it("does not emit a property member that duplicates its attribute name", async () => {
-    // `count` kebab-cases to itself; two members of the same name in one object
-    // type is a duplicate-identifier error
-    await writeComponent("Element.svelte", BUTTON);
-    const output = await render();
-
-    expect(output.match(/"count"\?:/g)).toHaveLength(1);
+    expect(output).toContain('"bare-el": __SvebHTMLAttributes<BareElElement>;');
   });
 
   it(
@@ -765,7 +866,31 @@ describe("renderSvelteAugmentation", () => {
         ),
         "utf8",
       );
-      const program = ts.createProgram([file, svelteTypesFile], {
+      const usage = path.join(scratch, "usage.ts");
+      await fs.writeFile(
+        usage,
+        `
+        import type { SvelteHTMLElements } from "svelte/elements";
+        type Props = SvelteHTMLElements["my-button"];
+        const props: Props = {
+          id: "one", class: "btn",
+          preloadedData: { value: "payload" },
+          "preloaded-data": "json",
+          count: 42,
+          onchange: (event) => event.detail.value.toUpperCase(),
+        };
+        // @ts-expect-error Only the camelCase property accepts an object.
+        props["preloaded-data"] = { value: "payload" };
+        // @ts-expect-error The local detail type requires a string.
+        props.preloadedData = { value: 42 };
+        // @ts-expect-error Function properties are set through a DOM reference.
+        props.onPick = () => {};
+        // @ts-expect-error The count must be a number or string.
+        props.count = false;
+      `,
+        "utf8",
+      );
+      const program = ts.createProgram([file, svelteTypesFile, usage], {
         strict: true,
         noEmit: true,
         target: ts.ScriptTarget.ES2022,
@@ -774,13 +899,17 @@ describe("renderSvelteAugmentation", () => {
         lib: ["lib.es2022.d.ts", "lib.dom.d.ts"],
         skipLibCheck: true,
       });
-      const source = program.getSourceFile(file);
-      const diagnostics = [
-        ...program.getSyntacticDiagnostics(source),
-        ...program.getSemanticDiagnostics(source),
-      ].map((diagnostic) =>
-        ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
-      );
+      const diagnostics = [file, svelteTypesFile, usage]
+        .flatMap((name) => {
+          const source = program.getSourceFile(name);
+          return [
+            ...program.getSyntacticDiagnostics(source),
+            ...program.getSemanticDiagnostics(source),
+          ];
+        })
+        .map((diagnostic) =>
+          ts.flattenDiagnosticMessageText(diagnostic.messageText, " "),
+        );
       await fs.rm(scratch, { recursive: true, force: true });
       expect(diagnostics).toEqual([]);
     },
@@ -854,5 +983,28 @@ describe("emitElementTypes: where the Svelte template types go", () => {
     expect(declaration.split("\n")[0]).toBe(
       '/// <reference path="./Element.svelte-types.d.ts" />',
     );
+  });
+});
+
+describe("manifest exposure hints", () => {
+  it.each([
+    { files: ["custom"], missing: true },
+    { files: ["*.json"], missing: false },
+    { files: ["./custom-elements.json"], missing: false },
+    { files: ["*", "!custom-elements.json"], missing: true },
+  ])("checks package files patterns $files", async ({ files, missing }) => {
+    const info = vi.spyOn(console, "info").mockImplementation(() => undefined);
+    try {
+      await fs.writeFile(
+        path.join(workspace, "package.json"),
+        JSON.stringify({ customElements: "./custom-elements.json", files }),
+      );
+      await warnAboutExposure(workspace);
+      expect(info).toHaveBeenCalledTimes(missing ? 1 : 0);
+      if (missing)
+        expect(info).toHaveBeenCalledWith(expect.stringContaining('"files"'));
+    } finally {
+      info.mockRestore();
+    }
   });
 });
