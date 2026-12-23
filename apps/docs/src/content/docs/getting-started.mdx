@@ -11,10 +11,11 @@ way to get everything set up.
 
 ## Start from the template
 
-Clone the [starter template](https://github.com/svebcomponents/template) without Git history with degit:
+Use Node 24, pnpm and [Vite+](https://viteplus.dev/guide/create). The
+`@svebcomponents/create` package bundles a tested template and its lockfile.
 
 ```bash
-pnpm dlx degit svebcomponents/template my-component-library
+vp create @svebcomponents:library --directory my-component-library
 ```
 
 Install its dependencies:
@@ -56,9 +57,9 @@ Add `package.json`:
     }
   },
   "devDependencies": {
-    "@svebcomponents/build": "^0.6.0",
-    "svelte": "^5.0.0",
-    "vite": "^8.0.0"
+    "@svebcomponents/build": "catalog:",
+    "svelte": "catalog:",
+    "vite": "catalog:"
   }
 }
 ```

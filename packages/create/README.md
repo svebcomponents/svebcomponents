@@ -24,3 +24,12 @@ published version contains with:
 ```bash
 npm view @svebcomponents/create templateSource
 ```
+
+This checkout applies a [dependency and SvelteKit migration patch](https://github.com/svebcomponents/svebcomponents/blob/main/packages/create/patches/054b100d501368abe586c9d4726c4b4f86043619.patch)
+to that revision while building the template. Building from source needs Git
+and Node 24. Scaffolding a project uses the files already in the package.
+
+To update the pin, apply the patch in the template repository with `git apply`
+and check the frozen install, dependency audit, build, types and browser tests.
+Once the template contains these changes, remove the patch and the corresponding
+step in `src/build.ts` in the same change as the new pin.

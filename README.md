@@ -39,12 +39,14 @@ Read the docs at [svebcomponents.dev](https://svebcomponents.dev/).
 
 | Package                                                                             | What it adds                                            |
 | ----------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| [`@svebcomponents/create`](https://svebcomponents.dev/packages/create/)             | Library starter for Vite+                               |
 | [`@svebcomponents/build`](https://svebcomponents.dev/packages/build/)               | Build CLI, declarations, and custom elements manifest   |
 | [`@svebcomponents/auto-options`](https://svebcomponents.dev/packages/auto-options/) | `customElement.props` metadata inferred from TypeScript |
 | [`@svebcomponents/ssr`](https://svebcomponents.dev/packages/ssr/)                   | Server renderer, hydration, and SvelteKit integration   |
 | [`@svebcomponents/ssr-vue`](https://svebcomponents.dev/packages/ssr-vue/)           | Vue SSR integration                                     |
 | [`@svebcomponents/ssr-react`](https://svebcomponents.dev/packages/ssr-react/)       | React SSR integration                                   |
 | [`@svebcomponents/ssr-astro`](https://svebcomponents.dev/packages/ssr-astro/)       | Astro SSR integration                                   |
+| [`@svebcomponents/utils`](https://svebcomponents.dev/packages/utils/)               | Shared naming and source utilities                      |
 
 ## Contributing
 
