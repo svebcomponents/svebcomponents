@@ -7,7 +7,8 @@ import { ElementRendererRegistry } from "@svebcomponents/ssr";
 import { SvelteCustomElementRenderer } from "@svebcomponents/ssr";
 
 import { CustomElement } from "./CustomElement.js";
-import { jsx } from "../jsx-runtime.js";
+import { jsx, jsxs } from "../jsx-runtime.js";
+import { jsxDEV } from "../jsx-dev-runtime.js";
 
 /**
  * A minimal stand-in for a svelte-compiled server component. Svelte's
@@ -21,7 +22,10 @@ const serverComponent = (renderer: { push(value: string): void }) => {
 };
 
 let tagCounter = 0;
-const registerElement = (options: { prepare?: () => void | Promise<void> }) => {
+const registerElement = (options: {
+  prepare?: () => void | Promise<void>;
+  hydratable?: boolean;
+}) => {
   const tagName = `test-element-${++tagCounter}`;
 
   // extends the shim's HTMLElement, as svelte's generated custom element
@@ -39,7 +43,7 @@ const registerElement = (options: { prepare?: () => void | Promise<void> }) => {
         serverComponent as never,
         ClientElement as never,
         tag,
-        undefined,
+        options.hydratable ? (serverComponent as never) : undefined,
         options.prepare,
       );
     }
@@ -53,6 +57,25 @@ const registerElement = (options: { prepare?: () => void | Promise<void> }) => {
 };
 
 describe("CustomElement", () => {
+  test("keeps React refs out of preparation and hydration data", () => {
+    const prepare = vi.fn();
+    const tag = registerElement({ prepare, hydratable: true });
+    const props = { ref: { current: "private" }, data: { id: 1 } };
+    for (const element of [
+      createElement(CustomElement, { tag, ...props }),
+      jsx(tag as never, props),
+    ]) {
+      const html = renderToStaticMarkup(element);
+      expect(prepare).toHaveBeenLastCalledWith(
+        expect.objectContaining({ props: { data: props.data } }),
+      );
+      expect(html).toContain(
+        'data-svebcomponents-ssr-props>{"data":{"id":1}}</script>',
+      );
+      expect(html).not.toContain("private");
+    }
+  });
+
   test("emits the shadow template as the element's first child", () => {
     const tag = registerElement({});
 
@@ -90,6 +113,20 @@ describe("CustomElement", () => {
     // a non-kebab/non-string prop has no renderer attribute, but React still
     // serializes it — the client tree carries it too, so hydration matches
     expect(html).toContain('count="5"');
+  });
+
+  test("does not restore inline handlers when merging renderer attributes with React props", () => {
+    const tag = registerElement({});
+    const html = renderToStaticMarkup(
+      createElement(CustomElement, {
+        tag,
+        onfocus: "omit",
+        ONLOAD: "omit",
+        "data-label": "kept",
+      }),
+    );
+    expect(html).not.toContain("omit");
+    expect(html).toContain('data-label="kept"');
   });
 
   test("degrades to a bare element for an asynchronous renderer", () => {
@@ -130,6 +167,30 @@ describe("jsx runtime interception", () => {
 
     expect(html).toContain('<template shadowrootmode="open">');
     expect(html).toContain('title="hi"');
+  });
+
+  test("keeps a tag attribute distinct from the host tag in both JSX modes", () => {
+    const tag = registerElement({});
+    const props = { tag: "label", children: ["one", "two"] };
+    const production = jsxs(tag as never, props, "item");
+    const development = jsxDEV(tag as never, props, "item", true);
+    for (const element of [production, development]) {
+      expect(element.key).toBe("item");
+      const html = renderToStaticMarkup(element);
+      expect(html).toContain(`<${tag} tag="label">`);
+      expect(html).toContain(`</template>onetwo</${tag}>`);
+    }
+  });
+
+  test("honors a key supplied through a JSX spread", () => {
+    const tag = registerElement({});
+    const element = jsx(
+      tag as never,
+      { key: "from-spread", tag: "tag" },
+      "first",
+    );
+    expect(element.key).toBe("from-spread");
+    expect(renderToStaticMarkup(element)).not.toContain("key=");
   });
 
   test("leaves plain html elements to react", () => {

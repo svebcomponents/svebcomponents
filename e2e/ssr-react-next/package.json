@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "next build",
+    "check": "tsc --noEmit",
     "test": "vitest run",
     "test:dev": "vitest --watch"
   },

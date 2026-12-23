@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import {
   mayBeCustomElementTagName,
   isValidCustomElementTagName,
@@ -10,6 +11,14 @@ import {
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any -- structural bridge to react's jsx factories
 type JsxFactory = (type: any, props: any, key?: any) => unknown;
+
+// Keep the element's own props separate from the wrapper's tag argument.
+// React still needs children and key on the outer JSX call.
+export interface JsxCustomElementProps {
+  tag: string;
+  props: Record<string, unknown>;
+  children?: ReactNode;
+}
 
 /**
  * Routes a JSX call for a custom element tag through `wrapper`, and passes
@@ -39,9 +48,14 @@ export const interceptJsx = (
     return factory(type, props, key);
   }
 
+  const {
+    children,
+    key: spreadKey,
+    ...elementProps
+  } = (props ?? {}) as Record<string, unknown>;
   return factory(
     wrapper,
-    { ...(props as Record<string, unknown>), tag: type },
-    key,
+    { tag: type, props: elementProps, children },
+    spreadKey === undefined ? key : spreadKey,
   );
 };

@@ -14,6 +14,8 @@
 // and once in the browser, which omits it. In a React app with no RSC runtime
 // the directive is inert.
 
+import { filterHostProps } from "@svebcomponents/utils";
+import type { JsxCustomElementProps } from "../shared/interceptJsx.js";
 import { BROWSER } from "esm-env";
 import { createElement, type ReactElement, type ReactNode } from "react";
 
@@ -59,15 +61,26 @@ export const CustomElement = ({
   tag,
   children,
   ...props
-}: CustomElementProps): ReactElement => {
+}: CustomElementProps): ReactElement =>
+  JsxCustomElement({ tag, props, children });
+
+export const JsxCustomElement = ({
+  tag,
+  props: incoming,
+  children,
+}: JsxCustomElementProps): ReactElement => {
+  const hostProps = filterHostProps(incoming);
   if (BROWSER) {
     // The parser has already adopted the server-rendered
     // `<template shadowrootmode>` into the element's shadow root and removed
     // it from the light DOM, so the client tree deliberately omits it: what
     // React hydrates against is the post-parse child list.
-    return createElement(tag, props, children);
+    return createElement(tag, hostProps, children);
   }
 
+  // React 19 passes ref as a prop. Only the browser host should see it:
+  // preparation hooks and hydration data receive custom-element props.
+  const { ref: _ref, ...props } = hostProps;
   let rendered;
   try {
     rendered = renderCustomElementSync(tag, props);
