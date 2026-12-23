@@ -227,6 +227,58 @@ const expectConfigsToMatch = (
 };
 
 describe("infer components", () => {
+  it.each([
+    "./dist/client/../../src/index.js",
+    "./dist/client/../index.js",
+    "./dist/client/a\\index.js",
+    "./dist/client/./index.js",
+    "./dist/client/index.mjs",
+    "./dist/client/index.js?query",
+    "./dist/client/*.js",
+  ])("rejects malformed or unsupported client paths (%s)", (target) => {
+    mockComponentEntriesOnly();
+    expect(() =>
+      inferComponents({ exports: { ".": { default: target } } }),
+    ).toThrow(/concrete .js file/);
+  });
+
+  it.each([
+    "./ssr.js",
+    "../server/ssr.js",
+    "/server/ssr.js",
+    "./dist/../src/ssr.js",
+    "./dist/server/%2e%2e/ssr.js",
+    "./dist/server/.js",
+    "./dist/server/ssr.mjs",
+  ])("rejects unsafe SSR output paths (%s)", (target) => {
+    mockComponentEntriesOnly();
+    expect(() =>
+      inferComponents({
+        exports: { ...packageJson.exports, "./ssr": { default: target } },
+      }),
+    ).toThrow(/concrete .js file/);
+  });
+
+  it("reports invalid SSR exports without a property access error", () => {
+    mockComponentEntriesOnly();
+    expect(() =>
+      inferComponents({
+        exports: { ...packageJson.exports, "./ssr": null },
+      }),
+    ).toThrow(/expected ESM ssr export/);
+  });
+
+  it("rejects conflicting import and default targets", () => {
+    mockComponentEntriesOnly();
+    expect(() =>
+      inferComponents({
+        exports: {
+          ".": { import: "./dist/client/b.js", default: "./dist/client/a.js" },
+        },
+      }),
+    ).toThrow(/different "import" and "default"/);
+  });
+
   it("parses components from package.json", () => {
     mockComponentEntriesOnly();
     const inferredComponents = inferComponents(packageJson);

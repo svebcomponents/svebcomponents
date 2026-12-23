@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import fs from "node:fs/promises";
+import { cleanOutputDirectories } from "./outputs.js";
 
 import { build, type UserConfig } from "tsdown";
 import { loadConfig as loadSvelteConfig } from "@sveltejs/load-config";
@@ -52,16 +52,7 @@ async function main() {
   // directory (e.g. dist/client), so per-build cleaning (tsdown's `clean`)
   // would race and delete sibling builds' output. Our config factories set
   // `clean: false`; instead, clean each distinct output directory once here.
-  const outDirs = new Set(
-    tsdownOptions
-      .map((options) => options.outDir)
-      .filter((outDir): outDir is string => typeof outDir === "string"),
-  );
-  await Promise.all(
-    [...outDirs].map((outDir) =>
-      fs.rm(outDir, { recursive: true, force: true }),
-    ),
-  );
+  await cleanOutputDirectories(process.cwd(), tsdownOptions);
 
   await Promise.all(tsdownOptions.map(build));
 

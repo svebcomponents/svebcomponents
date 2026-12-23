@@ -30,7 +30,7 @@ type SourceEntry = {
 const readNeverBundle = (packageJson: object): string[] => {
   const config = (packageJson as { svebcomponents?: unknown }).svebcomponents;
   if (config === undefined) return [];
-  if (typeof config !== "object" || config === null) {
+  if (typeof config !== "object" || config === null || Array.isArray(config)) {
     console.warn(
       '[svebcomponents]: package.json "svebcomponents" must be an object; ignoring it.',
     );
@@ -55,10 +55,44 @@ const readNeverBundle = (packageJson: object): string[] => {
   return valid;
 };
 
+// These targets determine the directories the CLI cleans recursively. Check
+// each path before normalization can hide invalid segments or change its root.
+const assertOutputPath = (key: string, target: string): void => {
+  const segments = target.split("/");
+  if (
+    !target.startsWith("./dist/") ||
+    segments
+      .slice(1)
+      .some(
+        (part) =>
+          !part ||
+          part === "." ||
+          part === ".." ||
+          part.toLowerCase() === "node_modules",
+      ) ||
+    /[\\%?#*:]/.test(target) ||
+    Array.from(target).some((char) => char.charCodeAt(0) < 32) ||
+    path.posix.extname(target) !== ".js"
+  ) {
+    throw new Error(
+      `[svebcomponents]: export "${key}" must point to a concrete .js file under ./dist/. Got "${target}". Use a manual config for other output directories.`,
+    );
+  }
+};
+
 const assertNoAlternateRuntimeTargets = (
   exportName: string,
   value: ExportValue,
 ): void => {
+  if (
+    value.default !== undefined &&
+    value.import !== undefined &&
+    value.default !== value.import
+  ) {
+    throw new Error(
+      `[svebcomponents]: export "${exportName}" specifies different "import" and "default" targets. Keep one runtime build target.`,
+    );
+  }
   for (const [condition, target] of Object.entries(value)) {
     if (["types", "import", "default"].includes(condition)) continue;
     if (typeof target !== "string") continue;
@@ -73,14 +107,9 @@ const resolveSourceEntry = (entryPath: string): SourceEntry => {
   // ("./dist/client/index.js"). We therefore treat every path here as posix.
   // The `existsSync` filesystem checks are safe with posix separators because
   // Node's fs APIs accept forward slashes on Windows as well.
-  const outputExtension = path.posix.extname(entryPath);
-  const mappedPath = entryPath.replace("dist/client", "src");
-  // An export may legally point at an extensionless file. `slice(0, -0)` would
-  // return the empty string rather than the whole path, so guard it — otherwise
-  // every candidate below collapses to a bare extension ("./.svelte").
-  const sourceBase = outputExtension
-    ? mappedPath.slice(0, -outputExtension.length)
-    : mappedPath;
+  const sourceBase = entryPath
+    .replace("dist/client", "src")
+    .slice(0, -".js".length);
   const candidates = [
     { entry: `${sourceBase}.svelte`, kind: "component" as const },
     { entry: `${sourceBase}.ts`, kind: "module" as const },
@@ -122,6 +151,7 @@ export const inferComponents = (
     if (typeof esmPath !== "string" || !esmPath.startsWith("./dist/client/")) {
       return [];
     }
+    assertOutputPath(key, esmPath);
     assertNoAlternateRuntimeTargets(key, value);
     // All values below are derived from posix `exports` paths and flow into
     // generated import specifiers, so we must keep them posix (forward slashes)
@@ -145,7 +175,7 @@ export const inferComponents = (
     config.ssr = ssr;
     if (ssr) {
       const ssrExport = exports[ssrExportDeclaration];
-      if (ssrExport === undefined) {
+      if (!ssrExport || typeof ssrExport !== "object") {
         throw new Error(
           "[svebcomponents]: could not find expected ESM ssr export.",
         );
@@ -156,6 +186,7 @@ export const inferComponents = (
           "[svebcomponents]: could not find expected ESM ssr export.",
         );
       }
+      assertOutputPath(ssrExportDeclaration, ssrPath);
       assertNoAlternateRuntimeTargets(ssrExportDeclaration, ssrExport);
       const ssrOutDir = path.posix.dirname(ssrPath);
       config.ssrOutDir = path.posix.normalize(ssrOutDir);
