@@ -2,7 +2,7 @@ import svelte from "rollup-plugin-svelte";
 import autoOptions from "@svebcomponents/auto-options";
 import { UserConfig } from "tsdown";
 
-import { createBrowserBundlingRule } from "./browserDeps.js";
+import { browserDependencies } from "./browserDeps.js";
 import { pluginDedupe } from "./pluginDedupe.js";
 import { pluginGuardCustomElementDefine } from "./pluginGuardCustomElementDefine.js";
 import {
@@ -121,9 +121,7 @@ export const createTsdownConfig = (
           },
         }
       : {}),
-    deps: {
-      alwaysBundle: createBrowserBundlingRule(neverBundle),
-    },
+    deps: browserDependencies(neverBundle),
     // A hydratable component's client build imports the `hydratable` wrapper
     // and the HydrationHost from `@svebcomponents/ssr` (see auto-options'
     // injected imports). Both are inlined by the rule above, which matters for
@@ -149,6 +147,7 @@ export const createTsdownConfig = (
           : {}),
         compilerOptions: mergeCompilerOptions(svelteConfig?.compilerOptions, {
           customElement: true,
+          generate: "client",
         }),
       }),
       // must run after svelte() above: it operates on the already-compiled

@@ -48,6 +48,23 @@ describe("pluginStripCustomElementOptions", () => {
     expect(code).not.toContain("customElement");
   });
 
+  it("keeps the previous option across an unindented line break", () => {
+    const code = codeOf(
+      transform('<svelte:options runes={true}\ncustomElement="my-el" />'),
+    );
+    expect(code).toContain("runes={true}");
+    expect(code).not.toContain("customElement");
+  });
+
+  it("keeps edits aligned after a byte order mark", () => {
+    const code = codeOf(
+      transform(
+        '\uFEFF<svelte:options customElement="my-el" /><p>{$host()}</p>',
+      ),
+    );
+    expect(code).toBe("\uFEFF<p>{undefined}</p>");
+  });
+
   it("is a no-op for svelte:options without customElement", () => {
     expect(
       transform(`<svelte:options namespace="svg" />\n<p>hi</p>`),

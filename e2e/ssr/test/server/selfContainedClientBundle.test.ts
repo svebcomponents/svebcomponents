@@ -2,6 +2,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 import { test, expect } from "vitest";
+import ts from "typescript";
 
 /**
  * The Svelte-bundled client build (`dist/client`) is the CDN / bare-`import`
@@ -19,23 +20,33 @@ import { test, expect } from "vitest";
 const dir = path.dirname(fileURLToPath(import.meta.url));
 const clientDist = path.resolve(dir, "../../dist/client");
 
-// static `import ... from "x"` / `export ... from "x"` only. Dynamic
-// `import("x")` is excluded on purpose: the build's SSR shim guard is a
-// dynamic import behind `typeof window === "undefined"`, so a browser never
-// evaluates it.
-const STATIC_SPECIFIER = /\bfrom\s*["']([^"']+)["']/g;
+// Include side-effect imports and re-exports. Ignore dynamic imports: the SSR
+// shim is loaded behind a server-only guard which a browser never enters.
+const staticSpecifiers = (code: string) => {
+  const file = ts.createSourceFile("bundle.js", code, ts.ScriptTarget.Latest);
+  return file.statements.flatMap((statement) => {
+    if (
+      !ts.isImportDeclaration(statement) &&
+      !ts.isExportDeclaration(statement)
+    )
+      return [];
+    const specifier = statement.moduleSpecifier;
+    return specifier && ts.isStringLiteral(specifier) ? [specifier.text] : [];
+  });
+};
 
-const isRelative = (specifier: string) =>
-  specifier.startsWith("./") || specifier.startsWith("../");
-
-test.each(readdirSync(clientDist).filter((file) => file.endsWith(".js")))(
-  "dist/client/%s statically imports nothing a browser cannot resolve",
-  (file) => {
+test("dist/client has no bare static imports, including in shared chunks", () => {
+  const bundles = readdirSync(clientDist, {
+    recursive: true,
+    encoding: "utf8",
+  }).filter((file) => file.endsWith(".js"));
+  expect(bundles.length).toBeGreaterThan(0);
+  for (const file of bundles) {
     const code = readFileSync(path.join(clientDist, file), "utf8");
-    const bare = [...code.matchAll(STATIC_SPECIFIER)]
-      .map(([, specifier]) => specifier)
-      .filter((specifier) => specifier !== undefined && !isRelative(specifier));
-
-    expect(bare).toEqual([]);
-  },
-);
+    const bare = staticSpecifiers(code).filter(
+      (specifier) =>
+        !specifier.startsWith("./") && !specifier.startsWith("../"),
+    );
+    expect(bare, file).toEqual([]);
+  }
+});

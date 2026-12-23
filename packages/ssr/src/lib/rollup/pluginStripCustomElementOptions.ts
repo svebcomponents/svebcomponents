@@ -43,7 +43,12 @@ export function pluginStripCustomElementOptions(): Plugin {
 
       let root: AST.Root;
       try {
-        root = parse(code, { filename: id, modern: true });
+        // The parser drops a leading BOM. Use an equal-width placeholder
+        // to keep AST offsets aligned with the original MagicString.
+        root = parse(code.replace(/^\uFEFF/, " "), {
+          filename: id,
+          modern: true,
+        });
       } catch {
         // let the svelte plugin surface parse errors
         return null;
@@ -59,7 +64,8 @@ export function pluginStripCustomElementOptions(): Plugin {
       if (options && customElement) {
         edited = true;
         // If `customElement` is the only attribute, drop the whole tag;
-        // otherwise remove just that attribute (and the space before it).
+        // otherwise remove just that attribute. Leading whitespace may be a
+        // tab or newline, so searching back for a space can cut out a sibling.
         if (options.attributes.length === 1) {
           magicString.remove(options.start, options.end);
         } else {
@@ -67,11 +73,7 @@ export function pluginStripCustomElementOptions(): Plugin {
             start: number;
             end: number;
           };
-          const start = code.lastIndexOf(" ", attributeSpan.start);
-          magicString.remove(
-            start === -1 ? attributeSpan.start : start,
-            attributeSpan.end,
-          );
+          magicString.remove(attributeSpan.start, attributeSpan.end);
         }
       }
 

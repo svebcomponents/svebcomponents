@@ -14,48 +14,33 @@ const renderChunkFn = plugin.renderChunk as (
 const renderChunk = (code: string) => renderChunkFn.call(fakeContext, code);
 
 describe("pluginGuardCustomElementDefine", () => {
-  test("wraps a top-level customElements.define call in a guard", () => {
-    const code = `class Foo extends HTMLElement {}\ncustomElements.define("my-tag", Foo);\nexport default Foo;`;
-    const result = renderChunk(code);
-    expect(result).not.toBeNull();
-    expect(result?.code).toContain(
-      'customElements.get("my-tag") || customElements.define("my-tag", __svebcomponentsCeArg0_0)',
+  test("evaluates dynamic and spread arguments once, in order", () => {
+    const result = renderChunk(`
+      const __svebcomponentsCeArg0_0 = "first";
+      customElements.define(record(__svebcomponentsCeArg0_0), record("class"));
+      customElements.define(...[record("second"), record("other")]);
+    `);
+    const seen: string[] = [];
+    const defined: string[][] = [];
+    const evaluate = new Function("customElements", "record", result!.code);
+    evaluate(
+      {
+        get: (name: string) => name === "first",
+        define: (...args: string[]) => defined.push(args),
+      },
+      (value: string) => {
+        seen.push(value);
+        return value;
+      },
     );
-    expect(result?.code).toContain("const __svebcomponentsCeArg0_0 = Foo;");
+    expect(seen).toEqual(["first", "class", "second", "other"]);
+    expect(defined).toEqual([["second", "other"]]);
   });
 
   test("preserves the exact tag-argument text verbatim, including template literals", () => {
     const code = "customElements.define(`my-tag`, Foo);";
     const result = renderChunk(code);
-    expect(result?.code).toContain(
-      "customElements.get(`my-tag`) || customElements.define(`my-tag`, __svebcomponentsCeArg0_0)",
-    );
-  });
-
-  test("hoists the second argument's evaluation so it always runs, even when the define is skipped", () => {
-    // shaped like Svelte's real output: the second argument is a call with a
-    // side effect (setting Component.element) the module depends on
-    const code = `customElements.define("my-tag", createCustomElement(Foo, {}));`;
-    const result = renderChunk(code);
-    expect(result?.code).toContain(
-      "const __svebcomponentsCeArg0_0 = createCustomElement(Foo, {});",
-    );
-    expect(result?.code).toContain(
-      'customElements.get("my-tag") || customElements.define("my-tag", __svebcomponentsCeArg0_0)',
-    );
-  });
-
-  test("wraps every matching call when a chunk bundles multiple components, without name collisions", () => {
-    const code = `customElements.define("tag-one", make(A));\ncustomElements.define("tag-two", make(B));`;
-    const result = renderChunk(code);
-    expect(result?.code).toContain("const __svebcomponentsCeArg0_0 = make(A);");
-    expect(result?.code).toContain("const __svebcomponentsCeArg1_0 = make(B);");
-    expect(result?.code).toContain(
-      'customElements.get("tag-one") || customElements.define("tag-one", __svebcomponentsCeArg0_0)',
-    );
-    expect(result?.code).toContain(
-      'customElements.get("tag-two") || customElements.define("tag-two", __svebcomponentsCeArg1_0)',
-    );
+    expect(result?.code).toContain("(`my-tag`, Foo)");
   });
 
   test("no-ops when there is no customElements.define call", () => {

@@ -1,6 +1,6 @@
 import type { UserConfig } from "tsdown";
 
-import { createBrowserBundlingRule } from "./browserDeps.js";
+import { browserDependencies } from "./browserDeps.js";
 
 interface ModuleConfigOptions {
   entry: string;
@@ -44,7 +44,5 @@ export const createModuleConfig = ({
   },
   // These sit in the browser output directory beside the components and are
   // subject to the same contract: no resolver at load time.
-  deps: {
-    alwaysBundle: createBrowserBundlingRule(neverBundle),
-  },
+  deps: browserDependencies(neverBundle),
 });

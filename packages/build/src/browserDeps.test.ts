@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 
-import { createBrowserBundlingRule } from "./browserDeps.js";
+import {
+  browserDependencies,
+  createBrowserBundlingRule,
+} from "./browserDeps.js";
 
 describe("createBrowserBundlingRule", () => {
   const inlines = createBrowserBundlingRule();
@@ -48,6 +51,35 @@ describe("createBrowserBundlingRule", () => {
     expect(rule("everything-else")).toBe(true);
     // an exact-name opt-out does not silently cover subpaths
     expect(rule("stays-external/subpath")).toBe(true);
+  });
+
+  it("explicitly externalizes exact names and /** subpath opt-outs", () => {
+    const { alwaysBundle, neverBundle } = browserDependencies([
+      "one",
+      "@scope/two/**",
+      /^three\//g,
+    ]);
+    for (const id of ["one", "@scope/two/a/b", "three/foo", "three/foo"]) {
+      expect(alwaysBundle(id)).toBe(false);
+      expect(neverBundle?.(id)).toBe(true);
+    }
+    for (const id of ["one/a", "@scope/two", "@scope/two-more/a", "other"]) {
+      expect(alwaysBundle(id)).toBe(true);
+      expect(neverBundle?.(id)).toBe(false);
+    }
+  });
+
+  it("keeps local files in the graph even with a broad opt-out", () => {
+    const { neverBundle } = browserDependencies([/.*/]);
+    expect(neverBundle?.("some-package")).toBe(true);
+    for (const id of [
+      "./file",
+      "/absolute/entry.js",
+      "C:\\src\\entry.ts",
+      "\0virtual",
+    ]) {
+      expect(neverBundle?.(id)).toBe(false);
+    }
   });
 
   it("is deterministic for stateful regular expressions", () => {

@@ -14,13 +14,17 @@ export function pluginOverrideSvelteSsrSlotImplementation(): Plugin {
     /**
      * Intercept attempts to resolve svelte/internal/server
      */
-    resolveId(source, importer): ResolveIdResult {
-      // only intercept actual attempts to resolve 'svelte/internal/server'
-      if (source !== SVELTE_INTERNAL_SERVER) return null;
-      // base case: if the virtual module tries to import itself, return null to resolve the actual import
-      if (importer === RESOLVED_VIRTUAL_MODULE_ID) return null;
+    resolveId: {
+      // Intercept before tsdown externalizes the package's Svelte peer.
+      order: "pre",
+      handler(source, importer): ResolveIdResult {
+        // only intercept actual attempts to resolve 'svelte/internal/server'
+        if (source !== SVELTE_INTERNAL_SERVER) return null;
+        // base case: if the virtual module tries to import itself, return null to resolve the actual import
+        if (importer === RESOLVED_VIRTUAL_MODULE_ID) return null;
 
-      return RESOLVED_VIRTUAL_MODULE_ID;
+        return RESOLVED_VIRTUAL_MODULE_ID;
+      },
     },
 
     load(id): string | null {
@@ -47,13 +51,24 @@ function slot(payload, _props, name, slot_props, fallback_fn) {
   // default slots have no name in web component land
   if (name === "default") name = null;
   let attrs = attr('name', name);
-  for (const key in slot_props) {
+  // Attribute names can come from a spread. Svelte's attr() escapes
+  // values but expects the compiler to have validated names already.
+  for (const key of Object.keys(slot_props)) {
+    if (!key || /[\\s"'<>=/\\x00-\\x1f\\x7f]/.test(key) ||
+        /^on/i.test(key) || key.toLowerCase() === 'name') continue;
     const val = slot_props[key];
+    if (typeof val === 'function') continue;
     attrs += attr(key, val, typeof val === 'boolean');
   }
-  payload.out += \`<slot\${attrs}>\`;
+  // Older Svelte 5 payloads expose a string buffer. Current renderers
+  // use push(), including for async rendering.
+  const append = (html) => {
+    if (typeof payload.push === 'function') payload.push(html);
+    else payload.out += html;
+  };
+  append(\`<slot\${attrs}>\`);
   fallback_fn?.();
-  payload.out += \`</slot>\`;
+  append('</slot>');
 }
 
 // Override 'slot()' from 'svelte/internal/server' with our implementation

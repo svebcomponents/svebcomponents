@@ -41,7 +41,6 @@ export const pluginGuardCustomElementDefine = (): Plugin => ({
     }
 
     const magicString = new MagicString(code);
-    let matchIndex = 0;
 
     for (const statement of ast.body) {
       if (statement.type !== "ExpressionStatement") continue;
@@ -58,37 +57,15 @@ export const pluginGuardCustomElementDefine = (): Plugin => ({
       ) {
         continue;
       }
-      const [tagArg, ...restArgs] = expression.arguments;
-      if (!tagArg) continue;
-
-      const tagArgSource = code.slice(tagArg.start, tagArg.end);
-
-      // Svelte's second argument (a `create_custom_element(...)` call) has
-      // an observable side effect this module depends on beyond
-      // registration: it sets `Component.element`. `||` short-circuiting
-      // would skip evaluating it entirely once the tag is already
-      // registered elsewhere (e.g. by a different module instance of the
-      // same component), silently breaking `.element` for *this* module —
-      // so its evaluation is hoisted out of the guarded branch, ensuring it
-      // always runs exactly once per module evaluation, while only the
-      // actual `customElements.define()` call itself is guarded.
-      let hoisted = "";
-      const replacementArgs = restArgs.map((arg, argIndex) => {
-        const varName = `__svebcomponentsCeArg${matchIndex}_${argIndex}`;
-        hoisted += `const ${varName} = ${code.slice(arg.start, arg.end)};\n`;
-        return varName;
-      });
-      matchIndex += 1;
-
-      if (hoisted) {
-        magicString.appendLeft(statement.start, hoisted);
-      }
+      // Svelte creates the constructor (and sets Component.element) as a
+      // side effect of evaluating the second argument. Keep all arguments
+      // in place so they run once, in order, even on repeat registration.
+      // Replacing only the callee also preserves spreads and avoids new
+      // module-level bindings that might collide with bundled identifiers.
       magicString.overwrite(
-        expression.start,
-        expression.end,
-        `customElements.get(${tagArgSource}) || customElements.define(${tagArgSource}${
-          replacementArgs.length ? `, ${replacementArgs.join(", ")}` : ""
-        })`,
+        callee.start,
+        callee.end,
+        "((tag, ...args) => customElements.get(tag) || customElements.define(tag, ...args))",
       );
     }
 
