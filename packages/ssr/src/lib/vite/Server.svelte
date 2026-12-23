@@ -6,7 +6,7 @@
   // happening to import `@svebcomponents/ssr` first. installShim's effects
   // are idempotent, so this is safe to run alongside that too.
   import "../runtime/installShim.js";
-  import type { Snippet } from "svelte";
+  import { untrack, type Snippet } from "svelte";
 
   import { renderCustomElementSync } from "../runtime/renderCustomElement.js";
 
@@ -22,9 +22,8 @@
     ...props
   }: WebComponentWrapperProps = $props();
 
-  // eslint-disable-next-line svelte/no-unused-svelte-ignore -- svelte-check reports this warning, but eslint does not.
-  // svelte-ignore state_referenced_locally -- SSR renders this wrapper once from the initial custom-element props.
-  const rendered = renderCustomElementSync(tag, props);
+  // Server wrappers render once from the initial props.
+  const rendered = untrack(() => renderCustomElementSync(tag, props));
 </script>
 
 <!-- The element fragment below must stay structurally identical to

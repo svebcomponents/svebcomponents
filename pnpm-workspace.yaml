@@ -10,10 +10,14 @@ allowBuilds:
   svelte-preprocess: true
 
 catalog:
+  "@astrojs/markdown-remark": 7.4.0
+  "@shikijs/langs": 4.7.0
+  "@astrojs/starlight": 0.43.3
+  sharp: 0.35.6
   "@changesets/cli": 2.31.1
-  "@astrojs/check": 0.9.9
+  "@astrojs/check": 0.9.12
   "@astrojs/compiler": 2.13.1
-  astro: 5.18.2
+  astro: 7.5.2
   "@eslint/js": 9.39.5
   "@lit-labs/ssr": 4.1.0
   "@lit-labs/ssr-dom-shim": 1.6.0
@@ -27,9 +31,9 @@ catalog:
   "@vitejs/plugin-vue": 6.0.8
   "@types/react": 19.2.17
   "@types/react-dom": 19.2.3
-  "@vue/compiler-dom": 3.5.40
-  "@vitest/browser": 4.1.10
-  "@vitest/browser-playwright": 4.1.10
+  "@vue/compiler-dom": 3.5.48
+  "@vitest/browser": 4.1.12
+  "@vitest/browser-playwright": 4.1.12
   eslint: 9.39.5
   eslint-config-prettier: 10.1.8
   eslint-plugin-svelte: 3.22.0
@@ -38,7 +42,7 @@ catalog:
   lit: 3.3.3
   magic-string: 0.30.21
   degit: 3.10.0
-  next: 16.3.3
+  next: 16.5.3
   playwright: 1.62.0
   prettier: 3.9.6
   react: 19.2.8
@@ -47,17 +51,17 @@ catalog:
   publint: 0.3.22
   rolldown: 1.2.0
   rollup-plugin-svelte: 7.2.3
-  svelte: 5.56.8
+  svelte: 5.63.0
   svelte-check: 4.7.3
   tsdown: 0.22.14
   tslib: 2.8.1
   turbo: 2.10.7
   typescript: 5.9.3
-  typescript-eslint: 8.65.0
+  typescript-eslint: 8.76.0
   unconfig: 7.5.0
-  vite: 8.1.5
-  vitest: 4.1.10
-  vue: 3.5.40
+  vite: 8.4.4
+  vitest: 4.1.12
+  vue: 3.5.48
   zimmerframe: 1.1.4
 
 catalogMode: strict
@@ -82,3 +86,12 @@ minimumReleaseAgeExclude:
   - "@turbo/windows-64@2.10.7"
   - "@turbo/windows-arm64@2.10.7"
   - turbo@2.10.7
+
+overrides:
+  # Starlight 0.43.3 uses the markdown-satteri 0.4 peer of MDX 8.1.
+  "@astrojs/starlight@0.43.3>@astrojs/mdx": 8.1.0
+  # Remove when Lit SSR and css-select accept the patched parser releases.
+  "@lit-labs/ssr@4.1.0>parse5": 8.1.1
+  "@parse5/tools>parse5": 8.1.1
+  "css-select@6.0.0>css-what": 8.1.0
+  "svgo@4.1.0>css-what": 8.1.0

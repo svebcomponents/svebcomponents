@@ -1,3 +1,5 @@
+/// <reference types="astro/client" />
+/// <reference types="vitest/config" />
 import { getViteConfig } from "astro/config";
 import { playwright } from "@vitest/browser-playwright";
 

@@ -17,9 +17,11 @@
     "fix:format": "prettier --write --ignore-unknown ."
   },
   "dependencies": {
-    "@astrojs/starlight": "^0.36.2",
-    "astro": "^5.6.1",
-    "sharp": "^0.34.2"
+    "@astrojs/markdown-remark": "catalog:",
+    "@astrojs/starlight": "catalog:",
+    "@shikijs/langs": "catalog:",
+    "astro": "catalog:",
+    "sharp": "catalog:"
   },
   "devDependencies": {
     "@astrojs/check": "catalog:",

@@ -1,4 +1,6 @@
+import elixirHeex from "@shikijs/langs/elixir-heex";
 import { defineConfig } from "astro/config";
+import { unified } from "@astrojs/markdown-remark";
 import starlight from "@astrojs/starlight";
 
 import { remarkStripLeadingH1 } from "./src/plugins/remarkStripLeadingH1.js";
@@ -7,11 +9,14 @@ import { remarkStripLeadingH1 } from "./src/plugins/remarkStripLeadingH1.js";
 export default defineConfig({
   site: "https://svebcomponents.dev",
   markdown: {
-    remarkPlugins: [remarkStripLeadingH1],
+    processor: unified({ remarkPlugins: [remarkStripLeadingH1] }),
   },
   integrations: [
     starlight({
       title: "svebcomponents",
+      // Svelte fences load Elixir via Markdown. Shiki ships the HEEx
+      // injection grammar separately from its bundled language index.
+      expressiveCode: { shiki: { langs: elixirHeex } },
       description:
         "Build typed, publishable, server-renderable web components with Svelte.",
       customCss: ["./src/styles/custom.css"],

@@ -48,7 +48,6 @@
     "@svebcomponents/prettier-config": "workspace:*",
     "@svebcomponents/typescript-config": "workspace:*",
     "@svebcomponents/vitest-config": "workspace:*",
-    "@types/estree": "catalog:",
     "@types/node": "catalog:",
     "publint": "catalog:",
     "rolldown": "catalog:",
@@ -59,6 +58,7 @@
   },
   "dependencies": {
     "@svebcomponents/utils": "workspace:*",
+    "@types/estree": "catalog:",
     "magic-string": "catalog:",
     "zimmerframe": "catalog:"
   },

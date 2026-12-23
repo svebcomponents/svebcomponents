@@ -5,6 +5,7 @@ import { UserConfig } from "tsdown";
 import { createBrowserBundlingRule } from "./browserDeps.js";
 import { pluginDedupe } from "./pluginDedupe.js";
 import { pluginGuardCustomElementDefine } from "./pluginGuardCustomElementDefine.js";
+import { pluginGuardSvelteDomInit } from "./pluginGuardSvelteDomInit.js";
 import {
   mergeCompilerOptions,
   type SvelteBuildConfig,
@@ -137,6 +138,7 @@ export const createTsdownConfig = (
     // construction.
     plugins: [
       pluginDedupe(["svelte", "esm-env"]),
+      ...(installsSsrShimGuard ? [pluginGuardSvelteDomInit()] : []),
       pluginStripSvelteModuleTypes(),
       autoOptions({ hydratable }),
       svelte({

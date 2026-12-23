@@ -1,5 +1,6 @@
 {
   "extends": "@svebcomponents/typescript-config/base",
+  "compilerOptions": { "declaration": false, "declarationMap": false },
   "include": [".astro/types.d.ts", "astro.config.js", "src/**/*"],
   "exclude": ["dist"]
 }

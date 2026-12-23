@@ -4,6 +4,7 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
+    "check": "tsc --noEmit",
     "test": "vitest run"
   },
   "devDependencies": {
@@ -22,6 +23,7 @@
     "react-dom": "catalog:",
     "svelte": "catalog:",
     "typescript": "catalog:",
+    "vite": "catalog:",
     "vitest": "catalog:"
   }
 }

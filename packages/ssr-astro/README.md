@@ -64,7 +64,7 @@ svebcomponents({ tags: ["my-component", "my-dialog"] });
 
 ## Limits
 
-- Use Astro 5 and install Svelte in the server app.
+- Use Astro 5 or 7 and install Svelte in the server app. The integration suite runs against Astro 7.
 - The integration transforms `.astro` templates. It does not cover MDX.
 - A custom element inside a React, Vue, or Svelte `client:*` island belongs to
   that framework's render tree. Configure the matching host integration there.

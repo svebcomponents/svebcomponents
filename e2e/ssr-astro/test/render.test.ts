@@ -17,9 +17,12 @@ import AsyncPage from "../src/AsyncPage.astro";
  * builds). Assertions therefore match opening tags without their closing
  * `>`.
  */
-const render = async (component: unknown, props: Record<string, unknown>) => {
+const render = async (
+  component: typeof Page,
+  props: Record<string, unknown>,
+) => {
   const container = await AstroContainer.create();
-  return container.renderToString(component as never, { props });
+  return container.renderToString(component, { props });
 };
 
 test("renders a custom element to declarative shadow DOM", async () => {
@@ -40,7 +43,9 @@ test("emits the shadow template as the element's first child", async () => {
   // inside it instead
   const elementStart = html.indexOf("<sync-component");
   const elementOpenEnd = html.indexOf(">", elementStart) + 1;
-  expect(html.slice(elementOpenEnd)).toMatch(/^<template shadowrootmode="open"/);
+  expect(html.slice(elementOpenEnd)).toMatch(
+    /^<template shadowrootmode="open"/,
+  );
 });
 
 test("keeps light-dom children outside the shadow template", async () => {
@@ -88,6 +93,9 @@ test("escapes untrusted values rendered into the shadow root", async () => {
   // is spec-correct: an attribute value is not parsed as markup, so the only
   // way out is closing the quote. Assert that specifically rather than the
   // absence of "<img", which is inert here.
-  expect(html).toContain('title="&#34;><img src=x onerror=alert(1)>"');
+  // Astro 5 emits &#34; and Astro 7 emits &quot;.
+  expect(html).toMatch(
+    /title="(?:&#34;|&quot;)><img src=x onerror=alert\(1\)>"/,
+  );
   expect(html).not.toContain('title=""><img');
 });

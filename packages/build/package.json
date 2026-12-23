@@ -5,7 +5,7 @@
   "license": "MIT",
   "homepage": "https://svebcomponents.dev/packages/build/",
   "engines": {
-    "node": ">=20.19.0"
+    "node": "^22.18.0 || >=24.11.0"
   },
   "repository": {
     "type": "git",
@@ -48,7 +48,6 @@
     "@svebcomponents/vitest-config": "workspace:*",
     "@types/node": "catalog:",
     "publint": "catalog:",
-    "rolldown": "catalog:",
     "svelte": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
@@ -61,10 +60,14 @@
     "magic-string": "catalog:",
     "rollup-plugin-svelte": "catalog:",
     "tsdown": "catalog:",
-    "unconfig": "catalog:"
+    "unconfig": "catalog:",
+    "rolldown": "catalog:"
   },
   "publishConfig": {
     "access": "public",
     "registry": "https://registry.npmjs.org/"
+  },
+  "peerDependencies": {
+    "svelte": "^5.55.7"
   }
 }
