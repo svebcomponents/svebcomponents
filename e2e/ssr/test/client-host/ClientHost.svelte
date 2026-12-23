@@ -19,4 +19,9 @@
 
 <!-- The svebcomponents vite plugin rewrites this to the client wrapper
      component, which is what these tests exercise. -->
-<sync-component {title} {count} {showLabel} {richDetail}></sync-component>
+<sync-component
+  {title}
+  {count}
+  {showLabel}
+  {...richDetail ? { richDetail } : {}}
+></sync-component>

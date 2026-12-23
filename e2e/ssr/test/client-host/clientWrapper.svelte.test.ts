@@ -143,3 +143,19 @@ test("still routes lowercase props through attributes", async () => {
 
   cleanup();
 });
+
+test("clears a camelCase property when its key disappears from a spread", async () => {
+  const { component, props, shadowRoot, settle, cleanup } = await mountHost({
+    title: "Spread",
+    richDetail: { note: "initial value" },
+  });
+  try {
+    expect(shadowRoot.querySelector("#detail")?.textContent).toBe("initial value");
+    props.richDetail = undefined;
+    await settle();
+    expect(shadowRoot.querySelector("#detail")).toBeNull();
+    expect(Reflect.get(component, "richDetail")).toBeUndefined();
+  } finally {
+    cleanup();
+  }
+});

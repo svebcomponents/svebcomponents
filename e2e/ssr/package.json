@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "svebcomponents",
+    "check": "tsc --noEmit",
     "test": "vitest run"
   },
   "exports": {

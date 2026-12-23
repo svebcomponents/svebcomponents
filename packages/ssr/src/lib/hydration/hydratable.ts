@@ -1,6 +1,7 @@
 import { DEV } from "esm-env";
 import { hydrate, unmount, type Component } from "svelte";
 
+import { RESERVED_PROP_NAMES } from "../shared/customElementProps.js";
 import {
   attributeValueToPropValue,
   propValueToAttributeValue,
@@ -107,6 +108,8 @@ export const hydratable = <T extends CustomElementConstructor>(
     declare private $$svebClaimedSsrShadowRoot: ShadowRoot | undefined;
     /** set once this element has client-rendered (hydrated or mounted) */
     declare private $$svebHasClientRendered: boolean | undefined;
+    /** Failed attribute conversions that Svelte's fresh mount would retry. */
+    declare private $$svebInvalidProps: Set<string> | undefined;
 
     override attachShadow(init: ShadowRootInit): ShadowRoot {
       // SvelteElement's constructor calls `this.attachShadow(...)`; per spec
@@ -145,19 +148,79 @@ export const hydratable = <T extends CustomElementConstructor>(
       try {
         super.attributeChangedCallback?.(name, oldValue, newValue);
       } catch (error) {
-        const type = this.$$p_d[attributeToPropName(name, this.$$p_d)]?.type;
+        const prop = attributeToPropName(name, this.$$p_d);
+        const type = this.$$p_d[prop]?.type;
         if (
-          type !== SvelteCustomElementPropType.Array &&
-          type !== SvelteCustomElementPropType.Object
+          !(error instanceof SyntaxError) ||
+          !newValue ||
+          (type !== SvelteCustomElementPropType.Array &&
+            type !== SvelteCustomElementPropType.Object)
         ) {
           throw error;
         }
-        if (DEV) {
-          console.warn(
-            `[svebcomponents] <${this.tagName.toLowerCase()}>: ignoring unparseable value for attribute "${name}"`,
-          );
+        // A component update can throw SyntaxError too. Only ignore failures
+        // we can reproduce with the same JSON conversion.
+        try {
+          JSON.parse(newValue);
+        } catch {
+          // Keep the key absent until we know whether a server value can
+          // supply it. An explicit undefined in $$d is a real host write.
+          if (!(prop in this.$$d)) {
+            if (this.$$svebHasClientRendered) this.$$d[prop] = undefined;
+            else (this.$$svebInvalidProps ??= new Set()).add(prop);
+          }
+          if (DEV) {
+            console.warn(
+              `[svebcomponents] <${this.tagName.toLowerCase()}>: ignoring unparseable value for attribute "${name}"`,
+            );
+          }
+          return;
+        }
+        throw error;
+      }
+    }
+
+    /**
+     * Server data follows Svelte's closing hydration marker as the final
+     * direct child. A script inside component markup (including nested
+     * elements) is not a payload, even when the server had no data to send.
+     */
+    private $$svebReadServerProps(root: ShadowRoot): void {
+      const scripts = root.querySelectorAll(
+        'script[type="application/json"][data-svebcomponents-ssr-props]',
+      );
+      const payload = scripts[scripts.length - 1];
+      // Hosts may indent the closing template tag. Skip only whitespace,
+      // never Svelte's closing marker or other component content.
+      let last = root.lastChild;
+      while (last?.nodeType === Node.TEXT_NODE && !last.textContent?.trim()) {
+        last = last.previousSibling;
+      }
+      if (payload && payload === last) {
+        try {
+          const values: unknown = JSON.parse(payload.textContent ?? "");
+          if (values && typeof values === "object" && !Array.isArray(values)) {
+            for (const [key, value] of Object.entries(values)) {
+              if (!RESERVED_PROP_NAMES.has(key) && !(key in this.$$d)) {
+                this.$$d[key] = value;
+              }
+            }
+          }
+        } catch {
+          // Malformed payload: hydrate without it.
         }
       }
+      for (const script of scripts) script.remove();
+    }
+
+    // Svelte's mount (including after a disconnect) retries every attribute
+    // absent from $$d. Fill in only the keys still missing after SSR data.
+    private $$svebSkipInvalidAttributes(): void {
+      if (!this.$$svebInvalidProps) return;
+      for (const prop of this.$$svebInvalidProps) {
+        if (!(prop in this.$$d)) this.$$d[prop] = undefined;
+      }
+      this.$$svebInvalidProps = undefined;
     }
 
     /**
@@ -238,6 +301,17 @@ export const hydratable = <T extends CustomElementConstructor>(
       }
 
       const ssrRoot = this.$$svebClaimedSsrShadowRoot;
+      if (!this.$$c) {
+        // A property assigned before upgrade shadows the generated setter.
+        // Remove the own property even when SSR supplied the same key. The
+        // host's current value takes precedence over the server snapshot.
+        for (const key of Object.keys(this.$$p_d)) {
+          const descriptor = Object.getOwnPropertyDescriptor(this, key);
+          if (!descriptor?.configurable || !("value" in descriptor)) continue;
+          delete (this as Record<string, unknown>)[key];
+          this.$$d[key] = descriptor.value;
+        }
+      }
       const canHydrate =
         ssrRoot !== undefined &&
         ssrRoot.childNodes.length > 0 &&
@@ -265,8 +339,11 @@ export const hydratable = <T extends CustomElementConstructor>(
           }
           // non-hydratable SSR content: clear it so svelte's mount path
           // doesn't render *after* the server content
+          this.$$svebReadServerProps(ssrRoot);
           ssrRoot.replaceChildren();
         }
+        this.$$svebSkipInvalidAttributes();
+        this.$$svebHasClientRendered = true;
         return super.connectedCallback?.();
       }
 
@@ -282,7 +359,7 @@ export const hydratable = <T extends CustomElementConstructor>(
       // port host attributes to props
       for (const attribute of this.attributes) {
         const name = attributeToPropName(attribute.name, this.$$p_d);
-        if (!(name in this.$$d)) {
+        if (!(name in this.$$d) && !this.$$svebInvalidProps?.has(name)) {
           if (!this.$$p_d[name]) {
             this.$$d[name] = attribute.value;
             continue;
@@ -309,45 +386,9 @@ export const hydratable = <T extends CustomElementConstructor>(
           }
         }
       }
-      // port rich props the server serialized into the shadow DOM: host
-      // frameworks re-supply them only after their own (async) hydration,
-      // which would be too late — hydrating without them would mismatch the
-      // server markup
-      //
-      // the server renderer appends its payload as the *last* child of the
-      // shadow root, so only the last matching script is genuine. Anything
-      // earlier is page-controlled markup (e.g. from {@html ...} content)
-      // and must not be able to forge server-serialized props.
-      const serializedPropsScripts = ssrRoot.querySelectorAll(
-        'script[type="application/json"][data-svebcomponents-ssr-props]',
-      );
-      const serializedProps =
-        serializedPropsScripts[serializedPropsScripts.length - 1];
-      if (serializedProps) {
-        try {
-          const richProps = JSON.parse(
-            serializedProps.textContent ?? "",
-          ) as Record<string, unknown> | null;
-          for (const [key, value] of Object.entries(richProps ?? {})) {
-            if (!(key in this.$$d)) {
-              this.$$d[key] = value;
-            }
-          }
-        } catch {
-          // malformed payload: hydrate without it (worst case: re-mount)
-        }
-        // remove every match so stale/forged payloads can't linger or be
-        // picked up by other upgrade paths
-        for (const script of serializedPropsScripts) script.remove();
-      }
-      // port properties set programmatically before the element upgraded
-      for (const key in this.$$p_d) {
-        const preUpgradeValue = (this as Record<string, unknown>)[key];
-        if (!(key in this.$$d) && preUpgradeValue !== undefined) {
-          this.$$d[key] = preUpgradeValue;
-          delete (this as Record<string, unknown>)[key];
-        }
-      }
+      // A host may not re-supply rich props until its own hydration.
+      this.$$svebReadServerProps(ssrRoot);
+      this.$$svebSkipInvalidAttributes();
 
       const instance = hydrate(HydrationHost, {
         target: ssrRoot,
@@ -381,6 +422,7 @@ export const hydratable = <T extends CustomElementConstructor>(
           this.$$l_u.set(listener, unsubscribe);
         }
       }
+      this.$$l = {};
     }
 
     /**
@@ -394,16 +436,19 @@ export const hydratable = <T extends CustomElementConstructor>(
       value: unknown,
       propDefinition: SvelteCustomElementPropDefinition,
     ): void {
-      this.$$r = true;
       this.$$d[prop] = value;
       const attributeName = propDefinition.attribute ?? prop.toLowerCase();
       const attributeValue = propValueToAttributeValue(value, propDefinition);
-      if (attributeValue == null) {
-        this.removeAttribute(attributeName);
-      } else if (this.getAttribute(attributeName) !== attributeValue) {
-        this.setAttribute(attributeName, attributeValue);
+      this.$$r = true;
+      try {
+        if (attributeValue == null) {
+          this.removeAttribute(attributeName);
+        } else if (this.getAttribute(attributeName) !== attributeValue) {
+          this.setAttribute(attributeName, attributeValue);
+        }
+      } finally {
+        this.$$r = false;
       }
-      this.$$r = false;
     }
   };
 

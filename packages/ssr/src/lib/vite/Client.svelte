@@ -36,10 +36,20 @@
    * (lit's `ReactiveElement` among them). Once upgraded, the assignment goes
    * through the element's prop setter as usual.
    */
+  let previous: { node: Element; names: string[] } | undefined;
   const assignProperties = (node: Element) => {
-    for (const [name, value] of Object.entries(partitioned.properties)) {
-      (node as unknown as Record<string, unknown>)[name] = value;
+    const target = node as unknown as Record<string, unknown>;
+    const { properties } = partitioned;
+    // A spread can drop a key altogether. Its old value must not survive
+    // the update, or leak into a later custom element upgrade.
+    if (previous?.node === node) {
+      for (const name of previous.names) {
+        if (!Object.hasOwn(properties, name)) target[name] = undefined;
+      }
     }
+    const names = Object.keys(properties);
+    for (const name of names) target[name] = properties[name];
+    previous = { node, names };
   };
 </script>
 
