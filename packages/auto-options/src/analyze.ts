@@ -1,16 +1,11 @@
 import { parse } from "svelte/compiler";
-import { walk } from "zimmerframe";
 import { findScriptContentStart } from "@svebcomponents/utils";
 import type {
   InferredSvelteOptionProps,
   TypeDeclaration,
   TypedVariableDeclarator,
 } from "./types.js";
-import {
-  inferPropsFromComponentPropDeclaration,
-  inferPropsFromSvelteOptions,
-  inferPropsFromTypes,
-} from "./inferProps.js";
+import { inferProps, resolvePropsTypeMembers } from "./inferProps.js";
 import {
   extractSvelteOptions,
   type SvelteOptions,
@@ -67,7 +62,7 @@ export interface AnalyzedComponent {
   /** The raw `<svelte:options>` extraction, carrying injection positions. */
   svelteOptions: SvelteOptions | null;
   /**
-   * Byte offset right after the instance `<script ...>` tag's closing `>`,
+   * Source offset right after the instance `<script ...>` tag's closing `>`,
    * or `null` when the component has no instance script. Injection targets
    * this position; metadata consumers ignore it.
    */
@@ -91,8 +86,8 @@ export interface AnalyzedComponent {
  * generator uses it to describe the element for consumers. Keeping one
  * analyzer means the two can never disagree about what a component exposes.
  *
- * Returns `null` when the file opts out of processing, or is not parseable as
- * a component with a custom element surface.
+ * Returns `null` when the file opts out of processing. Invalid components
+ * surface Svelte’s parse errors with their original source positions.
  */
 export const analyzeComponent = (
   code: string,
@@ -102,7 +97,9 @@ export const analyzeComponent = (
     return null;
   }
 
-  const root = parse(code, {
+  // Svelte strips a leading BOM before calculating positions. Substitute a
+  // space so source slices and MagicString edits still address the input.
+  const root = parse(code.replace(/^\uFEFF/, " "), {
     filename: id,
     modern: true,
   });
@@ -112,57 +109,46 @@ export const analyzeComponent = (
 
   let propsDeclaration: TypedVariableDeclarator | undefined;
   const typeDeclarations: TypeDeclaration[] = [];
-  if (instance) {
-    walk(instance.content, null, {
-      Program(node) {
-        // our AST doesn't have types for TS nodes, so we add them manually
-        type TsNode = (typeof node.body)[number] | TypeDeclaration;
-        for (const statement of node.body as TsNode[]) {
-          switch (statement.type) {
-            case "VariableDeclaration":
-              for (const declaration of statement.declarations) {
-                // since props are always declared as `const props = $props()` in svelte,
-                // we can skip to the next statement if this declaration is not initialized via a call expression
-                if (
-                  !declaration.init ||
-                  declaration.init.type !== "CallExpression" ||
-                  declaration.init.callee.type !== "Identifier" ||
-                  declaration.init.callee.name !== "$props"
-                ) {
-                  continue;
-                }
-                propsDeclaration = declaration as TypedVariableDeclarator;
-              }
-              break;
-            case "TSInterfaceDeclaration":
-              typeDeclarations.push(statement);
-              break;
-            case "TSTypeAliasDeclaration":
-              typeDeclarations.push(statement);
-              break;
+  // Both scripts can declare types visible to the instance. Only the
+  // instance can call $props(). The public Svelte AST omits TS nodes.
+  for (const script of [instance, root.module]) {
+    if (!script) continue;
+    type Statement = (typeof script.content.body)[number] | TypeDeclaration;
+    for (const statement of script.content.body as Statement[]) {
+      const node =
+        statement.type === "ExportNamedDeclaration"
+          ? (statement.declaration as Statement | null)
+          : statement;
+      if (
+        node?.type === "TSInterfaceDeclaration" ||
+        node?.type === "TSTypeAliasDeclaration"
+      ) {
+        typeDeclarations.push(node);
+      } else if (node?.type === "VariableDeclaration" && script === instance) {
+        for (const declaration of node.declarations) {
+          const init = declaration.init;
+          if (
+            init?.type === "CallExpression" &&
+            init.callee.type === "Identifier" &&
+            init.callee.name === "$props"
+          ) {
+            propsDeclaration = declaration as TypedVariableDeclarator;
           }
         }
-      },
-    });
+      }
+    }
   }
 
-  // We 'automatically' infer the svelte option props, building up from least valuable to most valuable information
-  // WARNING: This object will be mutated to create the assembled options
-  const props: InferredSvelteOptionProps = {};
-
-  // 1. Information provided by the user via '<svelte:options>' is the most valuable,
-  // we use what is provided and never overwrite it
-  inferPropsFromSvelteOptions(props, svelteOptions);
-
-  if (propsDeclaration) {
-    // 2. If the user uses TypeScript & we have types available, they are the next valuable information we can infer
-    // we want to preferrably use them over what is being destructured
-    // since the destructuring might use {...rest} or not destructure at all
-    inferPropsFromTypes(props, propsDeclaration, typeDeclarations);
-
-    // 3. Finally, we use prop declaration javascript destructuring to at least infer the props' names
-    inferPropsFromComponentPropDeclaration(props, propsDeclaration);
-  }
+  const typesByName = new Map(
+    typeDeclarations.map((type) => [type.id.name, type]),
+  );
+  const members = resolvePropsTypeMembers(propsDeclaration, typesByName);
+  const props = inferProps(
+    svelteOptions,
+    propsDeclaration,
+    members,
+    typesByName,
+  );
 
   return {
     tagName:
@@ -181,6 +167,7 @@ export const analyzeComponent = (
       props,
       propsDeclaration,
       typeDeclarations,
+      members,
     ),
   };
 };
@@ -197,9 +184,10 @@ const buildMetadata = (
   inferredProps: InferredSvelteOptionProps,
   propsDeclaration: TypedVariableDeclarator | undefined,
   typeDeclarations: TypeDeclaration[],
+  members: ReturnType<typeof resolvePropsTypeMembers>,
 ): ComponentMetadata => {
   const { description, tags } = extractComponentDescription(root["fragment"]);
-  const propDocs = extractPropDocs(code, propsDeclaration, typeDeclarations);
+  const propDocs = extractPropDocs(code, members);
   const propDefaults = extractPropDefaults(code, propsDeclaration);
 
   const props: PropMetadata[] = Object.entries(inferredProps).map(
@@ -245,6 +233,9 @@ const buildMetadata = (
       (name): CssPropertyMetadata => ({ name }),
     ),
     localTypes: extractLocalTypes(code, typeDeclarations),
-    imports: extractTypeImports(code, root["instance"]),
+    imports: [
+      ...extractTypeImports(code, root["instance"]),
+      ...extractTypeImports(code, root["module"]),
+    ],
   };
 };

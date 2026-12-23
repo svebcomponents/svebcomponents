@@ -14,9 +14,9 @@ export interface InjectionOptions {
    * When set, `extend: __svebcomponentsHydratable` is injected into the
    * custom element options (unless the user already provides an `extend`),
    * together with its import. `scriptContentStart` must point right after
-   * the instance `<script ...>` tag's closing `>`.
+   * the instance `<script ...>` tag's closing `>`, or be null when absent.
    */
-  hydratable?: { scriptContentStart: number } | undefined;
+  hydratable?: { scriptContentStart: number | null } | undefined;
 }
 
 export const injectInferredProps = (
@@ -26,7 +26,7 @@ export const injectInferredProps = (
   { hydratable }: InjectionOptions = {},
 ) => {
   // non-serializable props (functions, snippets) are omitted from the generated props,
-  // svelte then exposes them as plain JS properties without any attribute handling
+  // so the plugin does not assign attribute converters or reflection to them.
   const serializableProps = Object.entries(inferredProps).filter(
     ([, inferredProp]) => !inferredProp.isNonSerializable,
   );
@@ -44,7 +44,7 @@ export const injectInferredProps = (
   if (serializableProps.length > 0) {
     inferredPropsResult = "props: {\n";
     for (const [propName, inferredProp] of serializableProps) {
-      inferredPropsResult += `${propName}: {attribute: "${inferredProp.attributeName}", reflect: ${inferredProp.isReflected}, type: "${inferredProp.type}"},\n`;
+      inferredPropsResult += `${propName}: {attribute: ${JSON.stringify(inferredProp.attributeName)}, reflect: ${inferredProp.isReflected}, type: "${inferredProp.type}"},\n`;
     }
     inferredPropsResult += "}";
   }
@@ -57,11 +57,19 @@ export const injectInferredProps = (
 
   if (inferredPropsResult === null && extendResult === null) return;
 
+  const prepend = (text: string) => {
+    if (magicString.original.startsWith("\uFEFF"))
+      magicString.appendLeft(1, text);
+    else magicString.prepend(text);
+  };
+
   if (extendResult !== null && hydratable !== undefined) {
-    magicString.appendLeft(
-      hydratable.scriptContentStart,
-      `\nimport { hydratable as ${HYDRATABLE_IDENTIFIER} } from "@svebcomponents/ssr/hydration";\nimport ${HYDRATION_HOST_IDENTIFIER} from "@svebcomponents/ssr/hydration-host";\n`,
-    );
+    const imports = `\nimport { hydratable as ${HYDRATABLE_IDENTIFIER} } from "@svebcomponents/ssr/hydration";\nimport ${HYDRATION_HOST_IDENTIFIER} from "@svebcomponents/ssr/hydration-host";\n`;
+    if (hydratable.scriptContentStart === null) {
+      prepend(`<script>${imports}</script>\n`);
+    } else {
+      magicString.appendLeft(hydratable.scriptContentStart, imports);
+    }
   }
 
   // 1-string: an existing string-shorthand tag (`customElement="my-tag"`)
@@ -97,6 +105,7 @@ export const injectInferredProps = (
       lastPropertyEnd > 0 &&
       !magicString.original
         .slice(lastPropertyEnd, propertyInjectIndex)
+        .replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n\u2028\u2029]*/g, "")
         .includes(",")
         ? ",\n"
         : "\n";
@@ -141,5 +150,5 @@ export const injectInferredProps = (
   }
 
   // 3: no svelte options exist, inject svelte:options
-  magicString.prepend(`<svelte:options${customElementAttribute}/>\n`);
+  prepend(`<svelte:options${customElementAttribute}/>\n`);
 };

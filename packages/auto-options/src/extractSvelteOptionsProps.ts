@@ -1,5 +1,5 @@
 import type { AST } from "svelte/compiler";
-import type { Property } from "estree";
+import type { PrimitiveType } from "./types.js";
 
 export interface SvelteOptions {
   // an index within the svelte:options element, where can be injected without causing syntax errors
@@ -21,7 +21,14 @@ export interface SvelteOptions {
     props: {
       propsStart: number;
       propsEnd: number;
-      propValues: Record<string, Record<string, unknown>>;
+      propValues: Record<
+        string,
+        {
+          attribute?: string;
+          reflect?: boolean;
+          type?: PrimitiveType;
+        }
+      >;
     } | null;
   } | null;
   // Present when `<svelte:options customElement="tag-name" />` (the string
@@ -48,172 +55,73 @@ export const extractSvelteOptions = (
 ): SvelteOptions | null => {
   if (!svelteOptions) return null;
 
-  // "<svelte:options hogefuga />" we want to inject attributes left of the "/>" so the index we want to inject code from is the second character from the back
-  const attributeInjectIndex = svelteOptions.end - 2;
-
-  const customElementSvelteOptions = svelteOptions?.attributes.find(
+  // Both self-closing and paired tags accept attributes after the name.
+  const attributeInjectIndex = svelteOptions.start + "<svelte:options".length;
+  const attribute = svelteOptions.attributes.find(
     (attr) => attr.name === "customElement",
   );
-  if (!customElementSvelteOptions) {
+  if (!attribute) return { attributeInjectIndex, customElementOptions: null };
+
+  // Quoting an expression wraps it in an array of chunks. Svelte accepts
+  // both customElement={{ ... }} and customElement="{{ ... }}".
+  const value = Array.isArray(attribute.value)
+    ? attribute.value.length === 1
+      ? attribute.value[0]
+      : undefined
+    : attribute.value;
+  if (value && value !== true && value.type === "Text") {
     return {
       attributeInjectIndex,
       customElementOptions: null,
-    };
-  }
-
-  // the value of a `customElement` attribute isn't always an `ExpressionTag`:
-  // - `customElement` (boolean shorthand) has a value of `true`
-  // - `customElement="tagName"` (the quoted string variant) has a value that is an array of `Text`/`ExpressionTag` nodes
-  // only the object variant `customElement={{...}}` has an `ExpressionTag` value with an `expression` we can inspect
-  const customElementValue = customElementSvelteOptions.value;
-
-  if (Array.isArray(customElementValue)) {
-    // a plain string literal tag (`customElement="my-tag"`) parses as a
-    // single Text node holding the raw tag text. A dynamically-interpolated
-    // tag (`customElement="{x}"`) would instead include an `ExpressionTag`
-    // node, or more than one node — neither carries a statically-known tag
-    // we can safely rewrite, so those bail out below.
-    const [textNode, ...rest] = customElementValue;
-    if (rest.length === 0 && textNode?.type === "Text") {
-      return {
-        attributeInjectIndex,
-        customElementOptions: null,
-        stringFormTag: {
-          value: textNode.data,
-          attributeStart: customElementSvelteOptions.start,
-          attributeEnd: customElementSvelteOptions.end,
-        },
-      };
-    }
-    console.warn(
-      "[svebcomponents/auto-options] A dynamically-interpolated `customElement` string tag is not supported. Please switch to a plain string literal tag or the object variant of defining custom element options.",
-    );
-    return {
-      attributeInjectIndex,
-      customElementOptions: null,
-      hasUnsupportedCustomElementForm: true,
-    };
-  }
-
-  const expression =
-    customElementValue !== true ? customElementValue.expression : undefined;
-  if (
-    !expression ||
-    expression.type !== "ObjectExpression" ||
-    !("end" in expression && typeof expression["end"] === "number")
-  ) {
-    console.warn(
-      "[svebcomponents/auto-options] The bare `customElement` boolean shorthand is not supported. Please switch to a string literal tag or the object variant of defining custom element options.",
-    );
-    return {
-      attributeInjectIndex,
-      customElementOptions: null,
-      hasUnsupportedCustomElementForm: true,
-    };
-  }
-  const hasExtend = expression.properties.some(
-    (property) =>
-      property.type === "Property" &&
-      "name" in property.key &&
-      property.key.name === "extend",
-  );
-
-  const tagProperty = expression.properties.find(
-    (property) =>
-      property.type === "Property" &&
-      "name" in property.key &&
-      property.key.name === "tag",
-  );
-  // only a plain string literal is a statically-known tag; anything else
-  // (a template literal, an identifier, a member expression) would need
-  // evaluation we cannot do at build time
-  const tag =
-    tagProperty?.type === "Property" &&
-    tagProperty.value.type === "Literal" &&
-    typeof tagProperty.value.value === "string"
-      ? tagProperty.value.value
-      : null;
-
-  // if custom element options exist, but no props
-  const propsOptions = expression.properties.find(
-    (
-      property,
-    ): property is Property & {
-      start: number;
-      end: number;
-    } => {
-      return (
-        property.type === "Property" &&
-        "name" in property.key &&
-        property.key.name === "props"
-      );
-    },
-  );
-
-  // `{fuga: 'hoge'}` we want to inject properties left of the last closing bracket,
-  // so the property inject index is the index of closing bracket
-  const propertyInjectIndex = expression.end - 1;
-  // the byte position right after the last existing property — anything
-  // between here and the closing bracket can only be whitespace or a
-  // trailing comma, which injectors must inspect before adding their own
-  const lastPropertyEnd = expression.properties.reduce(
-    (end, property) =>
-      "end" in property && typeof property.end === "number"
-        ? Math.max(end, property.end)
-        : end,
-    // empty object: appended entries need no leading comma
-    0,
-  );
-  if (!propsOptions || propsOptions.value.type !== "ObjectExpression") {
-    return {
-      attributeInjectIndex,
-      customElementOptions: {
-        propertyInjectIndex,
-        lastPropertyEnd,
-        hasExtend,
-        tag,
-        props: null,
+      stringFormTag: {
+        value: value.data,
+        attributeStart: attribute.start,
+        attributeEnd: attribute.end,
       },
     };
   }
-
-  const propValues: Record<string, Record<string, unknown>> = {};
-  const { start: propsStart, end: propsEnd } = propsOptions;
-
-  for (const property of propsOptions.value.properties) {
-    if (
-      property.type !== "Property" ||
-      property.key.type !== "Identifier" ||
-      property.value.type !== "ObjectExpression"
-    )
-      continue;
-    const resolvedProperty: Record<string, unknown> = {};
-    for (const propertyOfProperty of property.value.properties) {
-      if (
-        propertyOfProperty.type !== "Property" ||
-        propertyOfProperty.key.type !== "Identifier" ||
-        !("value" in propertyOfProperty.value)
-      )
-        continue;
-
-      resolvedProperty[propertyOfProperty.key.name] =
-        propertyOfProperty.value.value;
-    }
-    propValues[property.key.name] = resolvedProperty;
+  const expression = value && value !== true ? value.expression : undefined;
+  if (
+    expression?.type !== "ObjectExpression" ||
+    !("end" in expression && typeof expression.end === "number")
+  ) {
+    return {
+      attributeInjectIndex,
+      customElementOptions: null,
+      hasUnsupportedCustomElementForm: true,
+    };
   }
 
+  // The parser already validates and normalizes tag, extend and prop
+  // options. Only the edit positions need to come from the raw expression.
+  const options = svelteOptions.customElement;
+  const props = expression.properties.find(
+    (property) =>
+      property.type === "Property" &&
+      property.key.type === "Identifier" &&
+      property.key.name === "props",
+  );
+  const last = expression.properties.at(-1);
   return {
     attributeInjectIndex,
     customElementOptions: {
-      propertyInjectIndex,
-      lastPropertyEnd,
-      hasExtend,
-      tag,
-      props: {
-        propsStart,
-        propsEnd,
-        propValues,
-      },
+      propertyInjectIndex: expression.end - 1,
+      lastPropertyEnd:
+        last && "end" in last && typeof last.end === "number" ? last.end : 0,
+      hasExtend: options?.extend !== undefined,
+      tag: options?.tag ?? null,
+      props:
+        props &&
+        "start" in props &&
+        typeof props.start === "number" &&
+        "end" in props &&
+        typeof props.end === "number"
+          ? {
+              propsStart: props.start,
+              propsEnd: props.end,
+              propValues: Object.assign(Object.create(null), options?.props),
+            }
+          : null,
     },
   };
 };
