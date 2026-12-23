@@ -89,7 +89,9 @@ Use `neverBundle` when the host must supply a dependency:
 }
 ```
 
-The patterns match full import specifiers. They do not affect server output.
+A string matches one full import specifier. Add `/**` to match all subpaths
+of a package. Manual configurations also accept regular expressions. These
+patterns apply only to browser output.
 
 ## Server preparation
 

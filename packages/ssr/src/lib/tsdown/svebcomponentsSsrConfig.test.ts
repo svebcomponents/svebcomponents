@@ -1,6 +1,9 @@
 import { beforeEach, expect, test, describe, vi } from "vitest";
 import { pluginGenerateSsrEntry } from "../rollup/pluginGenerateSsrEntry.js";
-import svebcomponentsSsrConfig from "./svebcomponentsSsrConfig";
+import { existsSync } from "node:fs";
+import svebcomponentsSsrConfig, {
+  createHydrationHostTsdownConfig,
+} from "./svebcomponentsSsrConfig";
 
 vi.mock("../rollup/pluginGenerateSsrEntry.js", () => ({
   pluginGenerateSsrEntry: vi.fn(() => ({
@@ -84,4 +87,25 @@ describe("svebcomponentsSsrConfig", () => {
       expect.objectContaining({ enableAsyncMode: false }),
     );
   });
+});
+
+test("uses a separate server host entry without cleaning the shared output", () => {
+  const config = createHydrationHostTsdownConfig({
+    outDir: "dist/ssr",
+    entryName: "button-host",
+    svelteConfig: {
+      extensions: [".svelte"],
+      preprocess: {},
+      compilerOptions: { customElement: true },
+    },
+  });
+  expect(config).toMatchObject({
+    entry: { "button-host": expect.stringMatching(/HydrationHost\.svelte$/) },
+    outDir: "dist/ssr",
+    clean: false,
+    dts: false,
+    fixedExtension: false,
+  });
+  const entries = config.entry as Record<string, string>;
+  expect(existsSync(entries["button-host"]!)).toBe(true);
 });

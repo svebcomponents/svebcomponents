@@ -26,21 +26,49 @@ import { isBuiltin } from "node:module";
  * A specifier that is inlined but cannot be resolved now fails the build, which
  * is the point: this class of mistake used to be silent.
  */
+const isBrowserDependency = (id: string): boolean => {
+  if (isBuiltin(id)) return false;
+  // `\0` prefixes plugin-virtual modules; a bare protocol has no file to bundle
+  if (id.startsWith(".") || id.startsWith("/") || id.startsWith("\0")) {
+    return false;
+  }
+  return !/^[a-z][a-z0-9+.-]*:/i.test(id);
+};
+
 export const createBrowserBundlingRule =
   (neverBundle: readonly (string | RegExp)[] = []) =>
-  (id: string): boolean => {
-    if (isBuiltin(id)) return false;
-    // `\0` prefixes plugin-virtual modules; a bare protocol has no file to bundle
-    if (id.startsWith(".") || id.startsWith("/") || id.startsWith("\0")) {
-      return false;
-    }
-    if (/^[a-z][a-z0-9+.-]*:/i.test(id)) return false;
-    return !neverBundle.some((pattern) => {
-      if (typeof pattern === "string") return pattern === id;
+  (id: string): boolean =>
+    isBrowserDependency(id) && !matchesNeverBundle(id, neverBundle);
 
-      // RegExp.prototype.test mutates lastIndex for global and sticky patterns.
-      // Test a fresh instance so a bundler asking about the same id repeatedly
-      // always receives the same answer, without modifying the caller's regex.
-      return new RegExp(pattern.source, pattern.flags).test(id);
-    });
-  };
+const matchesNeverBundle = (
+  id: string,
+  patterns: readonly (string | RegExp)[],
+): boolean =>
+  patterns.some((pattern) => {
+    if (typeof pattern === "string") {
+      return pattern.endsWith("/**")
+        ? id.startsWith(pattern.slice(0, -2))
+        : pattern === id;
+    }
+
+    // Global and sticky regexes mutate lastIndex. A fresh copy makes repeated
+    // calls deterministic without modifying the caller's pattern.
+    return new RegExp(pattern.source, pattern.flags).test(id);
+  });
+
+/**
+ * Returning false from alwaysBundle only restores tsdown's default policy.
+ * An explicit external rule is needed for dev dependencies and subpaths
+ * the package doesn't list as production dependencies.
+ */
+export const browserDependencies = (
+  patterns: readonly (string | RegExp)[],
+) => ({
+  alwaysBundle: createBrowserBundlingRule(patterns),
+  ...(patterns.length > 0
+    ? {
+        neverBundle: (id: string) =>
+          isBrowserDependency(id) && matchesNeverBundle(id, patterns),
+      }
+    : {}),
+});
