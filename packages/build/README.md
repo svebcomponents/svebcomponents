@@ -19,6 +19,12 @@ pnpm add -D @svebcomponents/build
 
 ## Configure outputs with package exports
 
+Point each inferred `/ssr` export at a concrete `.js` file under `./dist/`,
+such as `./dist/server/ssr.js`. The CLI clears output directories before
+building. Give manual builds dedicated directories inside the package and
+keep source files outside them. The CLI rejects symlinks in output paths
+and conflicting output filenames.
+
 Point each browser export at `./dist/client/`. svebcomponents maps the output
 basename back to one source file under `src/`.
 
@@ -154,7 +160,11 @@ matrix, generated file tree, and compiler steps.
 
 ## Limits
 
-- Export inference accepts paths under `./dist/client/`.
+- Export inference requires concrete `.js` paths under `./dist/client/` for
+  browser entries and `./dist/` for server entries.
+- The CLI clears each configured output directory before building. Use dedicated
+  directories inside your package, separate from your sources. Symlinks in
+  output paths are unsupported.
 - Each inferred basename must match one `.svelte`, `.ts`, or `.js` source.
 - A package with colliding renderer names must set `ssrEntryFileName` for each
   component.

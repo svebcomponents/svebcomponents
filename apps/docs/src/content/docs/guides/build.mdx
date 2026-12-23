@@ -39,6 +39,12 @@ The CLI stops when more than one candidate matches. Export patterns such as
 `"./*"` do not provide concrete entries, so those layouts need
 [Configuration](/guides/manual-configuration/).
 
+Point each inferred `/ssr` export at a concrete `.js` file under `./dist/`,
+such as `./dist/server/ssr.js`. The CLI clears output directories before
+building. Give manual builds dedicated directories inside the package and
+keep source files outside them. The CLI rejects symlinks in output paths
+and conflicting output filenames.
+
 ## Build targets
 
 The CLI uses runtime exports to select build targets:

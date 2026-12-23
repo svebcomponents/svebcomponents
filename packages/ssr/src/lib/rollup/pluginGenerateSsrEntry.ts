@@ -65,8 +65,20 @@ export function pluginGenerateSsrEntry(
     tagName,
   } = options;
 
+  if (
+    !entryFileName ||
+    entryFileName === "." ||
+    entryFileName === ".." ||
+    /[\\/:?#%]/.test(entryFileName)
+  ) {
+    throw new Error(
+      `[svebcomponents]: expected an SSR entry basename, got "${entryFileName}".`,
+    );
+  }
+
   return {
     name: "svebcomponents:generate-ssr-entry",
+    api: { entryFileName },
 
     // Since writeBundle runs after all output files have been written, we can generate the SSR entry file here
     async writeBundle(
@@ -93,12 +105,12 @@ export function pluginGenerateSsrEntry(
 // bundles) captures \`HTMLElement\` at module-evaluation time.
 import '@svebcomponents/ssr/shim';
 import { SvelteCustomElementRenderer${tagName ? ", ElementRendererRegistry" : ""}${enableAsyncMode ? ", enableAsyncMode" : ""} } from '@svebcomponents/ssr';
-import ServerSvelteComponent from '${serverImportPath}';
+import ServerSvelteComponent from ${JSON.stringify(serverImportPath)};
 ${
   hydrationHostImportPath
-    ? `import HydrationHostComponent from '${hydrationHostImportPath}';\n`
+    ? `import HydrationHostComponent from ${JSON.stringify(hydrationHostImportPath)};\n`
     : ""
-}${prepareImportPath ? `import prepare from '${prepareImportPath}';\n` : ""}${
+}${prepareImportPath ? `import prepare from ${JSON.stringify(prepareImportPath)};\n` : ""}${
         enableAsyncMode
           ? `
 // This component package compiles with \`experimental.async\`, so svelte's
@@ -117,7 +129,7 @@ await enableAsyncMode();
 // imports, evaluating the custom-element code before the shim above has
 // installed. Evaluation of a dynamic import can never be hoisted above the
 // importing module's body, so this is ordering-safe under any chunking.
-const ClientSvelteComponent = (await import('${clientImportPath}')).default;
+const ClientSvelteComponent = (await import(${JSON.stringify(clientImportPath)})).default;
 
 const ctor = ClientSvelteComponent.element;
 if (!ctor) {

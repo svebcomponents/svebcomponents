@@ -14,6 +14,7 @@ import type {
   PluginContext,
 } from "rolldown";
 import fs from "fs/promises";
+import path from "node:path";
 
 vi.mock("fs/promises");
 
@@ -27,6 +28,39 @@ describe("pluginGenerateSsrEntry", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockFs.writeFile.mockResolvedValue();
+  });
+
+  test.each([
+    "",
+    ".",
+    "..",
+    "../renderer",
+    "/renderer",
+    "a\\renderer",
+    "C:renderer",
+  ])("rejects an SSR entry that is not a basename (%s)", (entryFileName) => {
+    expect(() => pluginGenerateSsrEntry({ entryFileName })).toThrow(/basename/);
+  });
+
+  test("quotes all import specifiers as JavaScript strings", async () => {
+    const paths = {
+      clientImportPath: "../client/it's.js",
+      serverImportPath: './quote".js',
+      hydrationHostImportPath: "./line\nbreak.js",
+      prepareImportPath: "./back\\slash.js",
+    };
+    const plugin = pluginGenerateSsrEntry(paths) as {
+      writeBundle: FunctionPluginHooks["writeBundle"];
+    };
+    await plugin.writeBundle.call(
+      {} as PluginContext,
+      { dir: "dist/server" } as NormalizedOutputOptions,
+      outputBundle,
+    );
+    const code = String(mockFs.writeFile.mock.calls[0]?.[1]);
+    for (const specifier of Object.values(paths)) {
+      expect(code).toContain(JSON.stringify(specifier));
+    }
   });
 
   test("returns plugin with correct name", () => {
@@ -46,45 +80,45 @@ describe("pluginGenerateSsrEntry", () => {
       dir: "dist/server",
     } as NormalizedOutputOptions;
 
-    plugin.writeBundle.call(mockContext, outputOptions, outputBundle);
+    await plugin.writeBundle.call(mockContext, outputOptions, outputBundle);
 
     expect(mockFs.writeFile).toHaveBeenCalledTimes(2);
 
     // Check JS file generation
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
-      expect.stringContaining("import ServerSvelteComponent from './index.js'"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
+      expect.stringContaining('import ServerSvelteComponent from "./index.js"'),
     );
     // The shim must be imported before anything can evaluate the client bundle
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining("import '@svebcomponents/ssr/shim'"),
     );
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.not.stringContaining("enableAsyncMode"),
     );
     // The client bundle must be imported dynamically (chunk-order safety)
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining(
-        "const ClientSvelteComponent = (await import('../client/index.js')).default",
+        'const ClientSvelteComponent = (await import("../client/index.js")).default',
       ),
     );
 
     // The generated renderer must forward the tagName to the base renderer
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining("constructor(tagName)"),
     );
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining("super(ServerSvelteComponent, ctor, tagName)"),
     );
 
     // The generated type declaration exposes the optional tagName parameter
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.d.ts"),
+      expect.stringContaining(path.normalize("dist/server/ssr.d.ts")),
       expect.stringContaining("constructor(tagName?: string)"),
     );
   });
@@ -106,24 +140,24 @@ describe("pluginGenerateSsrEntry", () => {
     // The flag must be flipped through the package that owns the copy of
     // svelte `render()` runs on, not by loading svelte's flag module here
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining(
         "import { SvelteCustomElementRenderer, enableAsyncMode } from '@svebcomponents/ssr'",
       ),
     );
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining("await enableAsyncMode();"),
     );
     // ...and before the client bundle the renderer goes on to construct
     const [, asyncEntry] = mockFs.writeFile.mock.calls.find(([file]) =>
-      String(file).endsWith("dist/server/ssr.js"),
+      String(file).endsWith(path.normalize("dist/server/ssr.js")),
     )!;
     expect(String(asyncEntry).indexOf("await enableAsyncMode();")).toBeLessThan(
       String(asyncEntry).indexOf("const ClientSvelteComponent"),
     );
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining(
         "https://github.com/svebcomponents/svebcomponents/issues/8",
       ),
@@ -144,13 +178,13 @@ describe("pluginGenerateSsrEntry", () => {
     await plugin.writeBundle.call(mockContext, outputOptions, outputBundle);
 
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining(
         "import { SvelteCustomElementRenderer, ElementRendererRegistry } from '@svebcomponents/ssr'",
       ),
     );
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining(
         'ElementRendererRegistry.set("my-widget", ComponentSpecificSvelteCustomElementRenderer);',
       ),
@@ -169,13 +203,13 @@ describe("pluginGenerateSsrEntry", () => {
     await plugin.writeBundle.call(mockContext, outputOptions, outputBundle);
 
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining(
         "import { SvelteCustomElementRenderer } from '@svebcomponents/ssr'",
       ),
     );
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.not.stringContaining("ElementRendererRegistry"),
     );
   });
@@ -196,17 +230,17 @@ describe("pluginGenerateSsrEntry", () => {
       dir: "dist/test",
     } as NormalizedOutputOptions;
 
-    plugin.writeBundle.call(mockContext, outputOptions, outputBundle);
+    await plugin.writeBundle.call(mockContext, outputOptions, outputBundle);
 
     expect(mockFs.writeFile).toHaveBeenCalledWith(
       expect.any(String),
       expect.stringContaining(
-        "import ServerSvelteComponent from './custom-server.js'",
+        'import ServerSvelteComponent from "./custom-server.js"',
       ),
     );
     expect(mockFs.writeFile).toHaveBeenCalledWith(
       expect.any(String),
-      expect.stringContaining("await import('./custom-client.js')"),
+      expect.stringContaining('await import("./custom-client.js")'),
     );
   });
 
@@ -225,11 +259,11 @@ describe("pluginGenerateSsrEntry", () => {
     await plugin.writeBundle.call(mockContext, outputOptions, outputBundle);
 
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
-      expect.stringContaining("import prepare from './index.ssr.js'"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
+      expect.stringContaining('import prepare from "./index.ssr.js"'),
     );
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining(
         "super(ServerSvelteComponent, ctor, tagName, HydrationHostComponent, prepare)",
       ),
@@ -251,7 +285,7 @@ describe("pluginGenerateSsrEntry", () => {
     );
 
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.stringContaining(
         "super(ServerSvelteComponent, ctor, tagName, undefined, prepare)",
       ),
@@ -273,19 +307,19 @@ describe("pluginGenerateSsrEntry", () => {
       dir: "dist/server",
     } as NormalizedOutputOptions;
 
-    plugin.writeBundle.call(mockContext, outputOptions, outputBundle);
+    await plugin.writeBundle.call(mockContext, outputOptions, outputBundle);
 
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/button-ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/button-ssr.js")),
       expect.any(String),
     );
     expect(mockFs.writeFile).toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/button-ssr.d.ts"),
+      expect.stringContaining(path.normalize("dist/server/button-ssr.d.ts")),
       expect.any(String),
     );
     // must not fall back to the default filename that would collide
     expect(mockFs.writeFile).not.toHaveBeenCalledWith(
-      expect.stringContaining("dist/server/ssr.js"),
+      expect.stringContaining(path.normalize("dist/server/ssr.js")),
       expect.any(String),
     );
   });
