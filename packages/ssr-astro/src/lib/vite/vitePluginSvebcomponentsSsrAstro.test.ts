@@ -2,11 +2,11 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 
-import { expect, test, describe, afterAll } from "vitest";
+import { expect, test, describe, afterAll, vi } from "vitest";
 import type { Plugin } from "vite";
 
 import vitePluginSvebcomponentsSsrAstro from "./vitePluginSvebcomponentsSsrAstro.js";
-import { WRAPPER_COMPONENT_NAME } from "../shared/wrapperName.js";
+import svebcomponents, { WRAPPER_COMPONENT_NAME } from "../index.js";
 
 /**
  * The plugin rewrites in `load`, so it reads from disk rather than receiving
@@ -86,6 +86,15 @@ describe("vitePluginSvebcomponentsSsrAstro", () => {
     expect(out).toContain("<p>hi</p>");
   });
 
+  test("sets the tag after the last spread, including Unicode and nested expressions", async () => {
+    const out = await load(
+      '🥁<my-el {...first} title="label" { ...{ text: "🍒", ...last } } other />',
+    );
+    expect(out).toContain(
+      '{ ...{ text: "🍒", ...last } } _tagName="my-el" other />',
+    );
+  });
+
   test("rewrites nested custom elements", async () => {
     const out = await load(`<outer-el><inner-el /></outer-el>`);
 
@@ -133,14 +142,53 @@ describe("vitePluginSvebcomponentsSsrAstro", () => {
 
     expect(out).toBeNull();
   });
+});
 
-  test("ignores astro sub-requests, which astro serves from its own cache", async () => {
-    const plugin = vitePluginSvebcomponentsSsrAstro();
-    const result = await loadRequest(
-      plugin,
-      "/src/Component.astro?astro&type=script&index=0",
-    );
+test("uses source offsets after Unicode text and inside nested elements", async () => {
+  const input =
+    "---\nconst title = '東京';\n---\n😀<outer-el title={title}>Café<inner-el>🌍</inner-el></outer-el  >";
+  const out = await load(input);
+  expect(out).toContain(
+    `😀<${WRAPPER_COMPONENT_NAME} _tagName="outer-el" title={title}>Café<${WRAPPER_COMPONENT_NAME} _tagName="inner-el">🌍</${WRAPPER_COMPONENT_NAME}></${WRAPPER_COMPONENT_NAME}  >`,
+  );
+});
 
-    expect(result).toBeNull();
-  });
+test("preserves reserved names, SVG content and existing wrapper bindings", async () => {
+  const svg = "<svg><font-face /><other-shape /></svg>";
+  const out = await load(
+    `---\nconst ${WRAPPER_COMPONENT_NAME} = 1;\n---\n${svg}<annotation-xml/><my-el/>`,
+  );
+  expect(out).toContain(svg + "<annotation-xml/>");
+  expect(out).toContain(`import ${WRAPPER_COMPONENT_NAME}1 from`);
+  expect(out).toContain(`<${WRAPPER_COMPONENT_NAME}1 _tagName="my-el"/>`);
+});
+
+test.each(["?raw", "?url", "?astro&type=style"])(
+  "defers %s requests to Vite",
+  async (query) => {
+    expect(
+      await loadRequest(
+        vitePluginSvebcomponentsSsrAstro(),
+        "/missing.astro" + query,
+      ),
+    ).toBeNull();
+  },
+);
+
+test("Astro setup installs a pre-loader scoped to the integration's tags", async () => {
+  const setup = svebcomponents({ tags: ["allowed-el"] }).hooks[
+    "astro:config:setup"
+  ];
+  if (!setup) throw new Error("Missing Astro config setup");
+  const updateConfig =
+    vi.fn<(config: { vite: { plugins: Plugin[] } }) => void>();
+  await setup({ updateConfig } as unknown as Parameters<typeof setup>[0]);
+  expect(updateConfig).toHaveBeenCalledTimes(1);
+  const plugins = updateConfig.mock.calls[0]?.[0].vite.plugins;
+  expect(plugins).toHaveLength(1);
+  const plugin = plugins?.[0];
+  expect(plugin?.enforce).toBe("pre");
+  const out = await load("<allowed-el /><other-el />", plugin);
+  expect(out).toContain(`<${WRAPPER_COMPONENT_NAME} _tagName="allowed-el"`);
+  expect(out).toContain("<other-el />");
 });

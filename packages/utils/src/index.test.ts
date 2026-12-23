@@ -1,10 +1,53 @@
 import { describe, expect, test } from "vitest";
 import {
   camelizeKebabCase,
+  findClosingTagNameStart,
   findScriptContentStart,
   isKebabCase,
+  isValidCustomElementTagName,
   kebabize,
 } from "./index";
+
+describe("findClosingTagNameStart", () => {
+  test.each(["</my-el>", "</My-El  >", "</MY-EL\t\n>"])(
+    "locates %s at the end of the element span",
+    (closing) => {
+      const before = "prefix<my-el><my-el></my-el>";
+      const code = before + closing + "suffix";
+      expect(
+        findClosingTagNameStart(
+          code,
+          { start: 6, end: before.length + closing.length },
+          "my-el",
+        ),
+      ).toBe(before.length + 2);
+    },
+  );
+
+  test.each([
+    '<my-el title="</my-el>" />',
+    "<my-el></my-element>",
+    "<my-el></my-el",
+    "<my-el>",
+  ])("returns undefined without an explicit closing tag in %s", (code) => {
+    expect(
+      findClosingTagNameStart(code, { start: 0, end: code.length }, "my-el"),
+    ).toBeUndefined();
+  });
+});
+
+describe("isValidCustomElementTagName", () => {
+  test.each(["my-el", "x-", "a._-1", "x--y"])("accepts %s", (name) => {
+    expect(isValidCustomElementTagName(name)).toBe(true);
+  });
+
+  test.each(["element", "A-b", "a-2!", "font-face", "annotation-xml"])(
+    "rejects %s",
+    (name) => {
+      expect(isValidCustomElementTagName(name)).toBe(false);
+    },
+  );
+});
 
 describe("kebabize", () => {
   test("converts camelCase to kebab-case", () => {

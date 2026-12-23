@@ -3,6 +3,10 @@ import fs from "node:fs/promises";
 import { parse } from "@astrojs/compiler";
 import type { Plugin } from "vite";
 import MagicString from "magic-string";
+import {
+  findClosingTagNameStart,
+  isValidCustomElementTagName,
+} from "@svebcomponents/utils";
 
 import {
   WRAPPER_COMPONENT_NAME,
@@ -14,15 +18,15 @@ const WRAPPER_SOURCE_PACKAGE = "@svebcomponents/ssr-astro/component";
 /**
  * The subset of `@astrojs/compiler`'s AST this plugin walks.
  *
- * Astro's parser classifies a dashed tag as its own `custom-element` node
- * type, so unlike the Svelte and Vue integrations this needs no tag-name
- * heuristic and no reserved SVG/MathML exclusion list — the compiler has
- * already made the distinction.
+ * The compiler also classifies reserved dashed SVG names as custom
+ * elements, so apply the shared tag validation before rewriting.
  */
 interface AstroNode {
   type: string;
   name?: string;
   children?: AstroNode[];
+  attributes?: AstroNode[];
+  kind?: string;
   position?: {
     start: { offset: number };
     end?: { offset: number };
@@ -80,24 +84,37 @@ export const vitePluginSvebcomponentsSsrAstro = (
       // Astro re-requests parts of a component with a query suffix
       // (`?astro&type=script&…`), which it serves from its own compile cache.
       const [filename, query] = id.split("?");
-      if (!filename?.endsWith(".astro")) return null;
-      if (query !== undefined && /(^|&)astro(&|=|$)/.test(query)) return null;
+      if (!filename?.endsWith(".astro") || filename.startsWith("\0"))
+        return null;
+      if (query !== undefined && /(^|&)(astro|raw|url)(&|=|$)/.test(query))
+        return null;
 
       const code = await fs.readFile(filename, "utf8");
       const { ast } = await parse(code, { position: true });
 
       const magicString = new MagicString(code);
+      const offset = sourceOffsets(code);
+      let wrapper = WRAPPER_COMPONENT_NAME;
+      let suffix = 0;
+      while (code.includes(wrapper))
+        wrapper = WRAPPER_COMPONENT_NAME + ++suffix;
       let changed = false;
 
-      const visit = (node: AstroNode) => {
+      const visit = (node: AstroNode, html = true) => {
         if (
+          html &&
           node.type === "custom-element" &&
           node.name !== undefined &&
+          isValidCustomElementTagName(node.name) &&
           (!allowedTags || allowedTags.has(node.name))
         ) {
-          if (rewriteElement(node, code, magicString)) changed = true;
+          if (rewriteElement(node, magicString, wrapper, offset))
+            changed = true;
         }
-        for (const child of node.children ?? []) visit(child);
+        const childHtml =
+          node.name === "foreignObject" ||
+          (html && node.name !== "svg" && node.name !== "math");
+        for (const child of node.children ?? []) visit(child, childHtml);
       };
       visit(ast as AstroNode);
 
@@ -106,11 +123,30 @@ export const vitePluginSvebcomponentsSsrAstro = (
       // components that contain custom elements and ones that do not.
       if (!changed) return code;
 
-      injectWrapperImport(ast as AstroNode, code, magicString);
+      injectWrapperImport(ast as AstroNode, magicString, wrapper, offset);
 
       return magicString.toString();
     },
   };
+};
+
+/**
+ * @astrojs/compiler 2 reports UTF-8 bytes. MagicString indexes UTF-16 code
+ * units. Build the translation once, only when these differ.
+ */
+const sourceOffsets = (source: string) => {
+  const size = Buffer.byteLength(source);
+  if (size === source.length) return (byte: number) => byte;
+
+  const offsets = new Uint32Array(size + 1);
+  let byte = 0;
+  let index = 0;
+  for (const character of source) {
+    byte += Buffer.byteLength(character);
+    index += character.length;
+    offsets[byte] = index;
+  }
+  return (byte: number) => offsets[byte] ?? source.length;
 };
 
 /**
@@ -119,41 +155,52 @@ export const vitePluginSvebcomponentsSsrAstro = (
  */
 const rewriteElement = (
   node: AstroNode,
-  code: string,
   magicString: MagicString,
+  wrapper: string,
+  offset: (byte: number) => number,
 ): boolean => {
+  const code = magicString.original;
   const tag = node.name;
-  const start = node.position?.start.offset;
-  const end = node.position?.end?.offset;
-  if (tag === undefined || start === undefined || end === undefined) {
+  if (tag === undefined || !node.position?.end) {
     return false;
   }
 
-  // opening tag: `<` + name
+  const start = offset(node.position.start.offset);
+  if (!code.startsWith("<" + tag, start)) return false;
   const openingNameStart = start + 1;
   magicString.overwrite(
     openingNameStart,
     openingNameStart + tag.length,
-    WRAPPER_COMPONENT_NAME,
+    wrapper,
     { storeName: true },
   );
-  magicString.appendLeft(
-    openingNameStart + tag.length,
-    ` ${TAG_NAME_PROP}="${tag}"`,
-  );
+  // The compiler locates each spread at the start of its expression.
+  // Keep the template tag authoritative even if a spread includes _tagName.
+  const spread = node.attributes
+    ?.filter((attr) => attr.kind === "spread")
+    .at(-1);
+  let insertAt = openingNameStart + tag.length;
+  if (spread) {
+    if (!spread.position || !spread.name)
+      throw new Error("Cannot locate Astro spread on <" + tag + ">");
+    const expressionStart = offset(spread.position.start.offset);
+    const end = expressionStart + spread.name.length;
+    if (code[end] !== "}" || !code.startsWith(spread.name, expressionStart))
+      throw new Error("Cannot locate end of Astro spread on <" + tag + ">");
+    insertAt = end + 1;
+  }
+  magicString.appendLeft(insertAt, ` ${TAG_NAME_PROP}="${tag}"`);
 
-  // Astro's AST does not flag self-closing elements, so the closing tag is
-  // detected from the source: `end` is the exclusive end of the whole element,
-  // so a closing tag occupies exactly the characters before it.
-  const closingTag = `</${tag}>`;
-  if (code.slice(end - closingTag.length, end) === closingTag) {
-    const closingNameStart = end - closingTag.length + 2;
-    magicString.overwrite(
-      closingNameStart,
-      closingNameStart + tag.length,
-      WRAPPER_COMPONENT_NAME,
-      { storeName: true },
-    );
+  // The compiler counts the closing tag as "</name>" even when there
+  // is whitespace before '>'. Self-closing nodes may have a synthetic
+  // end inside the opening tag, so only change a verified closing name.
+  let end = offset(node.position.end.offset);
+  while (end < code.length && /\s/.test(code[end - 1]!)) end++;
+  const close = findClosingTagNameStart(code, { start, end }, tag);
+  if (close !== undefined) {
+    magicString.overwrite(close, close + tag.length, wrapper, {
+      storeName: true,
+    });
   }
 
   return true;
@@ -165,10 +212,12 @@ const rewriteElement = (
  */
 const injectWrapperImport = (
   ast: AstroNode,
-  code: string,
   magicString: MagicString,
+  wrapper: string,
+  offset: (byte: number) => number,
 ) => {
-  const importStatement = `import ${WRAPPER_COMPONENT_NAME} from "${WRAPPER_SOURCE_PACKAGE}";`;
+  const code = magicString.original;
+  const importStatement = `import ${wrapper} from "${WRAPPER_SOURCE_PACKAGE}";`;
 
   const frontmatter = ast.children?.find(
     (child) => child.type === "frontmatter",
@@ -177,7 +226,7 @@ const injectWrapperImport = (
 
   if (frontmatter && start !== undefined) {
     // insert just after the opening `---`
-    const fenceEnd = code.indexOf("---", start) + 3;
+    const fenceEnd = code.indexOf("---", offset(start)) + 3;
     magicString.appendLeft(fenceEnd, `\n${importStatement}`);
     return;
   }
