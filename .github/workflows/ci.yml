@@ -1,5 +1,6 @@
 name: CI
 on:
+  workflow_call:
   push:
     branches: [main]
   pull_request:
@@ -31,7 +32,7 @@ jobs:
           cache: "pnpm"
 
       - name: install deps
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: type check
         run: pnpm check
@@ -41,6 +42,9 @@ jobs:
 
       - name: build
         run: pnpm build
+
+      - name: verify published files
+        run: pnpm check:packages
 
       - name: install playwright chromium
         run: pnpm --filter "@svebcomponents/e2e.basic" exec playwright install --with-deps chromium

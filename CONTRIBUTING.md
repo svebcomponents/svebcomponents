@@ -31,6 +31,10 @@ pnpm build
 pnpm test
 ```
 
+After building, run `pnpm check:packages` to validate the tarballs with
+pnpm, Node and tar. This checks package exports, binaries, imports and
+declarations against the files consumers receive.
+
 The browser e2e tests use Playwright with Chromium. On first-time setup, install the browser binary:
 
 ```bash

@@ -12,12 +12,18 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 concurrency: ${{ github.workflow }}-${{ github.ref }}
 
 jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
   publish:
+    needs: verify
+    permissions:
+      contents: read
+      id-token: write
     name: Publish to npm
     runs-on: ubuntu-latest
     environment: npm-publish
@@ -39,7 +45,7 @@ jobs:
           cache: "pnpm"
 
       - name: install deps
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: Publish to npm
         run: pnpm release

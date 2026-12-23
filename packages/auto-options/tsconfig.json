@@ -1,7 +1,9 @@
 {
   "extends": "@svebcomponents/typescript-config/svelte",
   "compilerOptions": {
-    "types": ["vite/client"]
+    "types": ["vite/client"],
+    "declarationMap": false,
+    "sourceMap": false
   },
   "include": ["src/**/*"]
 }

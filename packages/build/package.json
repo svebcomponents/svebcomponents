@@ -18,7 +18,7 @@
   },
   "scripts": {
     "dev": "tsc --watch",
-    "build": "tsc && publint",
+    "build": "node -e \"fs.rmSync('dist',{recursive:true,force:true})\" && tsc && publint",
     "check": "tsc --noEmit",
     "lint": "pnpm /^lint:.*/",
     "lint:eslint": "eslint .",
