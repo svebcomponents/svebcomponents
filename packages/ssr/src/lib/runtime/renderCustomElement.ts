@@ -1,13 +1,19 @@
 import {
   collectResult,
-  collectResultSync,
+  type ThunkedRenderResult,
+  type Thunk,
 } from "@lit-labs/ssr/lib/render-result.js";
-import { isKebabCase, camelizeKebabCase } from "@svebcomponents/utils";
+import {
+  isKebabCase,
+  camelizeKebabCase,
+  isReservedHostProp,
+} from "@svebcomponents/utils";
 
 import type { ElementRenderer } from "@lit-labs/ssr";
 
 import { isValidCustomElementTagName, isValidAttributeName } from "./html.js";
 import { ElementRendererRegistry } from "./rendererRegistry.js";
+import { RESERVED_PROP_NAMES } from "../shared/customElementProps.js";
 import { createRenderInfo } from "./renderInfo.js";
 
 /**
@@ -64,28 +70,6 @@ export class AsyncRendererError extends Error {
 }
 
 /**
- * Props a host wrapper uses for its own plumbing rather than passing to the
- * custom element. Excluded defensively: every current wrapper already strips
- * these before calling, but a wrapper that forwards a raw prop bag should not
- * be able to leak them into the rendered element.
- *
- * `__proto__`, `constructor` and `prototype` join them for a different reason:
- * assigning one of those keys does not store a prop. `__proto__` goes through
- * the inherited accessor and *reparents* the props object; the other two
- * shadow names the object already inherits. The blast radius is that one
- * object — `Object.prototype` is untouched, so this is prop injection rather
- * than prototype pollution — but a prop that silently isn't a prop is worth
- * refusing outright.
- */
-const RESERVED_PROP_NAMES = new Set([
-  "_tagName",
-  "children",
-  "__proto__",
-  "constructor",
-  "prototype",
-]);
-
-/**
  * Looks up the registered renderer for `tagName`, applies `props` to it, and
  * returns it alongside its shadow `RenderResult` stream.
  *
@@ -94,7 +78,11 @@ const RESERVED_PROP_NAMES = new Set([
  * component genuinely awaits while rendering, yields promises into the
  * stream and therefore requires {@link renderCustomElement}.
  */
-const startRender = (tagName: string, props: Record<string, unknown>) => {
+const startRender = (
+  tagName: string,
+  props: Record<string, unknown>,
+  mode: "sync" | "async",
+) => {
   if (!isValidCustomElementTagName(tagName)) {
     throw new Error(`Invalid custom element tag name: ${tagName}`);
   }
@@ -102,13 +90,28 @@ const startRender = (tagName: string, props: Record<string, unknown>) => {
   const ctor = customElements.get(tagName);
   if (!ctor) throw new Error(`Custom element ${tagName} not found`);
 
-  const CustomElementRendererCtor = ElementRendererRegistry.get(ctor, tagName);
+  // Lit matchers can select by attribute as well as by class or tag.
+  // Read user-supplied getters only once, and preserve the original order
+  // when applying interleaved attributes and properties to the renderer.
+  const entries = Object.entries(props).filter(
+    ([name, value]) =>
+      !RESERVED_PROP_NAMES.has(name) && !isReservedHostProp(name, value),
+  );
+  const attributes = new Map<string, string>();
+  for (const [key, value] of entries) {
+    if (typeof value === "string" && isKebabCase(key))
+      attributes.set(key, value);
+  }
+  const CustomElementRendererCtor = ElementRendererRegistry.get(
+    ctor,
+    tagName,
+    attributes,
+  );
   if (!CustomElementRendererCtor)
     throw new Error(`Custom element renderer for ${tagName} not found`);
   const renderer = new CustomElementRendererCtor(tagName);
 
-  for (const [key, value] of Object.entries(props)) {
-    if (RESERVED_PROP_NAMES.has(key)) continue;
+  for (const [key, value] of entries) {
     if (typeof value === "string" && isKebabCase(key)) {
       renderer.setAttribute(key, value);
       continue;
@@ -123,7 +126,7 @@ const startRender = (tagName: string, props: Record<string, unknown>) => {
   // A real RenderInfo, not a stub: a renderer whose shadow content is itself a
   // template (LitElementRenderer calls `renderValue(value, renderInfo)`) reads
   // it, and nested custom elements are resolved through its `elementRenderers`.
-  const renderInfo = createRenderInfo(ElementRendererRegistry.getAll());
+  const renderInfo = createRenderInfo(ElementRendererRegistry.getAll(), mode);
   renderer.connectedCallback();
   renderInfo.customElementInstanceStack.push(renderer);
   renderInfo.customElementHostStack.push(renderer);
@@ -154,32 +157,42 @@ const attributesRecord = (
   const element = renderer.element;
   if (element === undefined) return attributes;
 
-  for (const { name, value } of Array.from(
-    element.attributes as unknown as ArrayLike<{ name: string; value: string }>,
-  )) {
+  for (const { name, value } of Array.from(element.attributes)) {
     // Names bypass the renderer's own serializer on this path, and can come
     // from runtime custom-element inputs, so they are validated here.
     if (!isValidAttributeName(name)) {
       throw new Error(`Invalid SSR attribute name: ${name}`);
     }
-    attributes[name] = value;
+    if (!RESERVED_PROP_NAMES.has(name) && !isReservedHostProp(name, value))
+      attributes[name] = value;
   }
   return attributes;
 };
 
 /**
- * Distinguishes "this renderer is asynchronous" from a genuine render failure.
- *
- * Neither collector exposes a typed error, so this matches on what they do
- * throw: svelte prefixes its message with the error code, and Lit reports the
- * unexpected promise in its stream.
+ * Lit's collectResultSync throws as soon as it sees a promise, leaving any
+ * eventual rejection unhandled. Observe it before the sync host falls back.
+ * The async path still awaits the original result and reports the failure.
  */
-const isAsynchronyError = (error: unknown): boolean => {
-  if (!(error instanceof Error)) return false;
-  return (
-    error.message.startsWith("await_invalid") ||
-    error.message.includes("Promises not supported")
-  );
+const collectShadowSync = (
+  stream: ThunkedRenderResult,
+  tagName: string,
+): string => {
+  let shadow = "";
+  for (const chunk of stream) {
+    let value: string | Thunk | ReturnType<Thunk> = chunk;
+    while (typeof value === "function") value = value();
+    if (typeof value === "string") shadow += value;
+    else if (Array.isArray(value)) shadow += collectShadowSync(value, tagName);
+    else if (value !== undefined) {
+      void Promise.resolve(value).catch(() => {});
+      throw new AsyncRendererError(
+        tagName,
+        new Error("Cannot collect a promise synchronously"),
+      );
+    }
+  }
+  return shadow;
 };
 
 const toResult = (
@@ -204,16 +217,16 @@ export const renderCustomElementSync = (
   tagName: string,
   props: Record<string, unknown>,
 ): RenderedCustomElement => {
-  const { renderer, shadowStream } = startRender(tagName, props);
+  const { renderer, shadowStream } = startRender(tagName, props, "sync");
   let shadow: string;
   try {
-    shadow = collectResultSync(shadowStream);
+    shadow = collectShadowSync(shadowStream, tagName);
   } catch (error) {
-    // Both collectors can surface asynchrony: Lit's sync collector rejects a
-    // promise in the result stream, and svelte's own renderer throws
-    // `await_invalid` when it hits async work in a sync render. Neither is a
-    // problem with the component, so both are reported as one typed error.
-    if (isAsynchronyError(error)) {
+    // Svelte's lazy getters report async work with this error code.
+    if (
+      error instanceof Error &&
+      /^await_invalid(?:\n|$)/.test(error.message)
+    ) {
       throw new AsyncRendererError(tagName, error);
     }
     throw error;
@@ -232,7 +245,7 @@ export const renderCustomElement = async (
   tagName: string,
   props: Record<string, unknown>,
 ): Promise<RenderedCustomElement> => {
-  const { renderer, shadowStream } = startRender(tagName, props);
+  const { renderer, shadowStream } = startRender(tagName, props, "async");
   const shadow = await collectResult(shadowStream);
   return toResult(renderer, shadow);
 };

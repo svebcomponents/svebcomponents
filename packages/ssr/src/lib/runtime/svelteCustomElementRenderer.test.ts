@@ -1,14 +1,9 @@
-import {
-  expect,
-  test,
-  describe,
-  vi,
-  beforeEach,
-  assert,
-  type MockedFunction,
-} from "vitest";
+import { expect, test, describe, vi, beforeEach, assert } from "vitest";
 import "./installShim.js";
-import { SvelteCustomElementRenderer } from "./svelteCustomElementRenderer";
+import {
+  SvelteCustomElementRenderer,
+  type SvelteClientCustomElement,
+} from "./svelteCustomElementRenderer";
 import { render } from "svelte/server";
 import type { RenderInfo } from "@lit-labs/ssr";
 import {
@@ -22,7 +17,7 @@ vi.mock("svelte/server", () => ({
   render: vi.fn(),
 }));
 
-const mockRender = render as unknown as MockedFunction<typeof render>;
+const mockRender = vi.mocked(render);
 
 /**
  * A stand-in for svelte's generated custom element class.
@@ -32,49 +27,22 @@ const mockRender = render as unknown as MockedFunction<typeof render>;
  * what makes it usable from Lit's own pipeline and from host integrations
  * that read `element.attributes`.
  */
-const createMockClientElement = (init: {
-  $$d?: Record<string, unknown>;
-  $$p_d?: Record<string, unknown>;
-  $$c?: unknown;
-}) => {
-  class MockClientElement extends globalThis.HTMLElement {
-    attributeChangedCallback = vi.fn();
-    $$d = init.$$d ?? {};
-    $$p_d = init.$$p_d ?? {};
-    $$c = init.$$c;
-  }
-  return new MockClientElement();
-};
+class MockClientElement
+  extends globalThis.HTMLElement
+  implements SvelteClientCustomElement
+{
+  attributeChangedCallback = vi.fn();
+  $$d: Record<string, unknown> = {};
+  $$p_d: SvelteClientCustomElement["$$p_d"] = {};
+}
 
 describe("SvelteCustomElementRenderer", () => {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- this is just a mock
-  let mockSvelteComponent: any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- this is just a mock
-  let mockClientElementCtor: any;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- this is just a mock
-  let mockClientElement: any;
+  const mockSvelteComponent = vi.fn(() => ({}));
+  const mockHost = vi.fn(() => ({}));
   const tagName = "test-element";
 
   beforeEach(() => {
     vi.clearAllMocks();
-
-    mockSvelteComponent = {};
-
-    // The renderer stores host attributes on the element itself (Lit's
-    // `ElementRenderer.element`), so the stand-in has to be a real shim
-    // element rather than a plain object — which is what svelte's generated
-    // custom element class is.
-    class MockClientElement extends globalThis.HTMLElement {
-      attributeChangedCallback = vi.fn();
-      $$d: Record<string, unknown> = {};
-      $$p_d: Record<string, unknown> = {};
-      $$c = mockSvelteComponent;
-    }
-    mockClientElement = new MockClientElement();
-    mockClientElementCtor = vi.fn(function MockClientElementCtor() {
-      return mockClientElement;
-    });
-
     mockRender.mockReturnValue({
       body: "<div>Test content</div>",
       hashes: { script: [] },
@@ -83,58 +51,69 @@ describe("SvelteCustomElementRenderer", () => {
     } as unknown as ReturnType<typeof render>);
   });
 
+  test("leaves unrelated custom elements to the next registered renderer", () => {
+    expect(
+      SvelteCustomElementRenderer.matchesClass(
+        MockClientElement,
+        tagName,
+        new Map(),
+      ),
+    ).toBe(false);
+  });
+
   test("creates renderer with correct tag name", () => {
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
     expect(renderer.tagName).toBe(tagName);
   });
 
-  test("instantiates client element constructor", () => {
-    new SvelteCustomElementRenderer(
+  test("creates a fresh client element per renderer", () => {
+    const first = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
-    expect(mockClientElementCtor).toHaveBeenCalledOnce();
+    const second = new SvelteCustomElementRenderer(
+      mockSvelteComponent,
+      MockClientElement,
+      tagName,
+    );
+    expect(first.element).toBeInstanceOf(MockClientElement);
+    expect(first.element).not.toBe(second.element);
   });
 
   test("sets attributes via attributeChangedCallback for string values", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
     renderer.setAttribute("test-attr", "test-value");
 
-    expect(mockElement.attributeChangedCallback).toHaveBeenCalledWith(
+    expect(renderer.element.attributeChangedCallback).toHaveBeenCalledWith(
+      "test-attr",
+      null,
+      "test-value",
+    );
+
+    renderer.setAttribute("TEST-ATTR", "updated");
+    expect(renderer.element.attributeChangedCallback).toHaveBeenLastCalledWith(
       "test-attr",
       "test-value",
-      "test-value",
+      "updated",
     );
   });
 
   test("removes attributes and notifies via attributeChangedCallback", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
@@ -142,7 +121,7 @@ describe("SvelteCustomElementRenderer", () => {
     renderer.setAttribute("aria-label", "value2");
     renderer.removeAttribute("data-test");
 
-    expect(mockElement.attributeChangedCallback).toHaveBeenLastCalledWith(
+    expect(renderer.element.attributeChangedCallback).toHaveBeenLastCalledWith(
       "data-test",
       "value1",
       null,
@@ -153,15 +132,9 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("removes attributes case-insensitively", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
@@ -172,33 +145,21 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("removing an absent attribute is a no-op and does not notify", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
     renderer.removeAttribute("data-test");
 
-    expect(mockElement.attributeChangedCallback).not.toHaveBeenCalled();
+    expect(renderer.element.attributeChangedCallback).not.toHaveBeenCalled();
   });
 
   test("renders attributes correctly", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
@@ -211,15 +172,9 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("escapes attribute values", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
@@ -232,15 +187,9 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("rejects invalid attribute names", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
@@ -252,28 +201,23 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("reflects configured properties to attributes", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {
-        enabled: {
-          attribute: "enabled",
-          reflect: true,
-          type: SvelteCustomElementPropType.Boolean,
-        },
-        count: {
-          attribute: "count",
-          reflect: true,
-          type: SvelteCustomElementPropType.Number,
-        },
-      },
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
+    renderer.element.$$p_d = {
+      enabled: {
+        attribute: "enabled",
+        reflect: true,
+        type: SvelteCustomElementPropType.Boolean,
+      },
+      count: {
+        attribute: "count",
+        reflect: true,
+        type: SvelteCustomElementPropType.Number,
+      },
+    };
 
     renderer.setProperty("enabled", true);
     renderer.setProperty("count", 5);
@@ -285,44 +229,33 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("sets properties to data property", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
     const testValue = { complex: true };
     renderer.setProperty("testProp", testValue);
-    assert("testProp" in mockElement.$$d);
+    assert("testProp" in renderer.element.$$d);
 
-    expect(mockElement.$$d["testProp"]).toBe(testValue);
+    expect(renderer.element.$$d["testProp"]).toBe(testValue);
   });
 
   test("renderShadow method synchronously prints shadow content including expected content", () => {
-    const mockElement = createMockClientElement({
-      $$d: { prop1: "value1", prop2: "value2" },
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
+    renderer.element.$$d = { prop1: "value1", prop2: "value2" };
     const renderResult = renderer.renderShadow({} as RenderInfo);
     assert(renderResult);
     const shadowContent = collectResultSync(renderResult);
 
     expect(mockRender).toHaveBeenCalledWith(mockSvelteComponent, {
-      props: mockElement.$$d,
+      props: renderer.element.$$d,
     });
 
     expect(shadowContent).toContain("<style>/* test styles */</style>");
@@ -333,7 +266,7 @@ describe("SvelteCustomElementRenderer", () => {
     const prepare = vi.fn();
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
       undefined,
       prepare,
@@ -351,23 +284,18 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("prepares properties synchronously before rendering", () => {
-    const mockElement = createMockClientElement({
-      $$d: { source: "initial" },
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
     const prepare = vi.fn(({ props, setProperty }) => {
       expect(props).toEqual({ source: "initial" });
       setProperty("prepared", { value: true });
     });
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mock host component
-      {} as any,
+      mockHost,
       prepare,
     );
+    renderer.element.$$d = { source: "initial" };
 
     const result = renderer.renderShadow({} as RenderInfo);
     assert(result);
@@ -387,22 +315,17 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("awaits asynchronous property preparation before rendering", async () => {
-    const mockElement = createMockClientElement({
-      $$d: { source: "initial" },
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
     const prepare = vi.fn(({ setProperty }) =>
       Promise.resolve().then(() => setProperty("prepared", "async")),
     );
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mock host component
-      {} as any,
+      mockHost,
       prepare,
     );
+    renderer.element.$$d = { source: "initial" };
 
     const result = renderer.renderShadow({} as RenderInfo);
     assert(result);
@@ -428,15 +351,9 @@ describe("SvelteCustomElementRenderer", () => {
       }) as unknown as ReturnType<typeof render>,
     );
 
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
@@ -463,15 +380,9 @@ describe("SvelteCustomElementRenderer", () => {
       renderOutput as unknown as ReturnType<typeof render>,
     );
 
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
@@ -515,15 +426,9 @@ describe("SvelteCustomElementRenderer", () => {
       renderOutput as unknown as ReturnType<typeof render>,
     );
 
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
@@ -537,27 +442,17 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("serializes rich props into the shadow output in hydration-host mode", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-    const mockHost = {};
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mock host component
-      mockHost as any,
+      mockHost,
     );
 
     renderer.setAttribute("title", "from attribute");
     renderer.setProperty("threadData", { items: [1, 2] });
 
-    const shadow = collectResultSync(
-      renderer.renderShadow({} as RenderInfo) ?? [],
-    );
+    const shadow = collectResultSync(renderer.renderShadow({} as RenderInfo));
     expect(shadow).toContain(
       '<script type="application/json" data-svebcomponents-ssr-props>',
     );
@@ -570,46 +465,51 @@ describe("SvelteCustomElementRenderer", () => {
   });
 
   test("escapes markup-breaking characters in serialized rich props", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- mock host component
-      {} as any,
+      mockHost,
     );
     renderer.setProperty("payload", { html: "</script><img src=x>" });
 
-    const shadow = collectResultSync(
-      renderer.renderShadow({} as RenderInfo) ?? [],
-    );
+    const shadow = collectResultSync(renderer.renderShadow({} as RenderInfo));
     // exactly one script element: the payload cannot terminate it early
     expect(shadow.match(/<\/script>/g)).toHaveLength(1);
     expect(shadow).toContain("\\u003C/script>");
   });
 
-  test("does not serialize rich props without a hydration host", () => {
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
+  test("keeps serializable values when a sibling cannot cross the JSON handoff", () => {
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
+      tagName,
+      mockHost,
+    );
+    const cyclic: Record<string, unknown> = {};
+    cyclic["self"] = cyclic;
+    const callback = vi.fn();
+    renderer.setProperty("meta", { value: 1 });
+    renderer.setProperty("cyclic", cyclic);
+    renderer.setProperty("toJSON", callback);
+    renderer.setProperty("callback", callback);
+
+    const shadow = collectResultSync(renderer.renderShadow({} as RenderInfo));
+    expect(shadow).toContain(
+      'data-svebcomponents-ssr-props>{"meta":{"value":1}}</script>',
+    );
+    expect(callback).not.toHaveBeenCalled();
+  });
+
+  test("does not serialize rich props without a hydration host", () => {
+    const renderer = new SvelteCustomElementRenderer(
+      mockSvelteComponent,
+      MockClientElement,
       tagName,
     );
     renderer.setProperty("threadData", { items: [] });
 
-    const shadow = collectResultSync(
-      renderer.renderShadow({} as RenderInfo) ?? [],
-    );
+    const shadow = collectResultSync(renderer.renderShadow({} as RenderInfo));
     expect(shadow).not.toContain("data-svebcomponents-ssr-props");
   });
 
@@ -628,15 +528,9 @@ describe("SvelteCustomElementRenderer", () => {
       renderOutput as unknown as ReturnType<typeof render>,
     );
 
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 
@@ -655,15 +549,9 @@ describe("SvelteCustomElementRenderer", () => {
       }) as unknown as ReturnType<typeof render>,
     );
 
-    const mockElement = createMockClientElement({
-      $$d: {},
-      $$p_d: {},
-    });
-    mockClientElement = mockElement;
-
     const renderer = new SvelteCustomElementRenderer(
       mockSvelteComponent,
-      mockClientElementCtor,
+      MockClientElement,
       tagName,
     );
 

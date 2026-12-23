@@ -103,3 +103,26 @@ export const findScriptContentStart = (
   );
   return code.indexOf(">", searchFrom) + 1;
 };
+
+/**
+ * Custom-element hosts can turn a string into executable markup or an
+ * inline listener even after normal attribute escaping. Use Svelte's SSR
+ * spread convention for on* strings, preserving function listeners and
+ * the literal attribute "on". Hosts still have to choose trusted prop names.
+ */
+export const isReservedHostProp = (name: string, value: unknown): boolean =>
+  name === "__proto__" ||
+  name === "constructor" ||
+  name === "prototype" ||
+  name === "innerHTML" ||
+  name === "outerHTML" ||
+  name === "dangerouslySetInnerHTML" ||
+  (typeof value === "string" && name.length > 2 && /^on/i.test(name));
+
+/** Keep the same host prop policy on both sides of hydration. */
+export const filterHostProps = (props: Record<string, unknown>) =>
+  Object.fromEntries(
+    Object.entries(props).filter(
+      ([name, value]) => !isReservedHostProp(name, value),
+    ),
+  );

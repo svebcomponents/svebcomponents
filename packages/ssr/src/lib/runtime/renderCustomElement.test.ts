@@ -3,7 +3,7 @@ import { expect, test, describe, beforeEach, vi } from "vitest";
 import "./installShim.js";
 import { ElementRendererRegistry } from "./rendererRegistry.js";
 import { SvelteCustomElementRenderer } from "./svelteCustomElementRenderer.js";
-import { ElementRenderer } from "@lit-labs/ssr";
+import { ElementRenderer } from "@lit-labs/ssr/lib/element-renderer.js";
 import type { ThunkedRenderResult } from "@lit-labs/ssr/lib/render-result.js";
 import {
   AsyncRendererError,
@@ -33,25 +33,18 @@ const registerElement = (options: { prepare?: () => void | Promise<void> }) => {
     attributeChangedCallback = vi.fn();
     $$d: Record<string, unknown> = {};
     $$p_d: Record<string, never> = {};
-    $$c = {} as never;
   }
 
   class Renderer extends SvelteCustomElementRenderer {
     constructor(tag: string) {
-      super(
-        {} as never,
-        ClientElement as never,
-        tag,
-        undefined,
-        options.prepare,
-      );
+      super(() => ({}), ClientElement, tag, undefined, options.prepare);
     }
   }
 
   // the shim's registry needs a real constructor to hand back to lookups
   class HostElement extends globalThis.HTMLElement {}
   customElements.define(tagName, HostElement);
-  ElementRendererRegistry.set(tagName, Renderer as never);
+  ElementRendererRegistry.set(tagName, Renderer);
 
   return tagName;
 };
@@ -73,6 +66,16 @@ describe("renderCustomElement", () => {
     expect(shadowTemplate).toBe(
       '<template shadowrootmode="open"><p>hello</p></template>',
     );
+  });
+
+  test("keeps raw HTML setters and inline handlers off the host", () => {
+    const { attributes } = renderCustomElementSync(registerElement({}), {
+      onclick: "omit",
+      innerHTML: "omit",
+      on: "present",
+      "data-label": "kept",
+    });
+    expect(attributes).toEqual({ on: "present", "data-label": "kept" });
   });
 
   test("routes string props with kebab-case names to attributes", () => {
@@ -163,6 +166,57 @@ describe("renderCustomElement", () => {
     );
   });
 
+  test("observes a rejected preparation even after sync rendering has fallen back", async () => {
+    const reason = new Error("preparation failed");
+    const tagName = registerElement({ prepare: () => Promise.reject(reason) });
+    expect(() => renderCustomElementSync(tagName, {})).toThrow(
+      AsyncRendererError,
+    );
+    // Allow unhandled rejections to reach Vitest before this test finishes.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await expect(renderCustomElement(tagName, {})).rejects.toBe(reason);
+  });
+
+  test("does not mistake component failures for async work", () => {
+    const reason = new Error("Promises not supported by this data store");
+    const tagName = registerElement({
+      prepare: () => {
+        throw reason;
+      },
+    });
+    expect(() => renderCustomElementSync(tagName, {})).toThrow(reason);
+  });
+
+  test("uses only one render path per request with Svelte's lazy output", async () => {
+    const tagName = registerElement({});
+    const sync = vi.fn(() => {
+      throw new Error("await_invalid\nEncountered asynchronous work");
+    });
+    const runAsync = vi.fn(
+      (resolve: (value: { head: string; body: string }) => void) =>
+        resolve({ head: "", body: "async output" }),
+    );
+    mockRender.mockReturnValue({
+      get head() {
+        return sync();
+      },
+      then: runAsync,
+    } as unknown as ReturnType<typeof render>);
+
+    expect((await renderCustomElement(tagName, {})).shadowContent).toBe(
+      "async output",
+    );
+    expect(sync).not.toHaveBeenCalled();
+    expect(runAsync).toHaveBeenCalledOnce();
+
+    expect(() => renderCustomElementSync(tagName, {})).toThrow(
+      AsyncRendererError,
+    );
+    await Promise.resolve();
+    expect(sync).toHaveBeenCalledOnce();
+    expect(runAsync).toHaveBeenCalledOnce();
+  });
+
   test("awaits an asynchronous renderer on the async path", async () => {
     const tagName = registerElement({
       prepare: () => Promise.resolve(),
@@ -206,7 +260,7 @@ describe("renderer agnosticism", () => {
 
     class PlainElement extends globalThis.HTMLElement {}
     customElements.define("plain-element", PlainElement);
-    ElementRendererRegistry.set("plain-element", PlainRenderer as never);
+    ElementRendererRegistry.set("plain-element", PlainRenderer);
 
     const rendered = renderCustomElementSync("plain-element", {
       "data-label": "hi",
@@ -215,6 +269,39 @@ describe("renderer agnosticism", () => {
     expect(rendered.attributes).toEqual({ "data-label": "hi" });
     expect(rendered.shadowTemplate).toBe(
       '<template shadowrootmode="open"><p>plain</p></template>',
+    );
+  });
+
+  test("matches renderers by tag and host attributes without re-reading getters", () => {
+    class MatchElement extends globalThis.HTMLElement {}
+    class MatchRenderer extends ElementRenderer {
+      static override matchesClass(
+        ctor: typeof HTMLElement,
+        tag: string,
+        attrs: Map<string, string>,
+      ) {
+        return (
+          ctor === MatchElement &&
+          tag === "match-element" &&
+          attrs.get("data-mode") === "full"
+        );
+      }
+      override renderShadow() {
+        return ["matched"];
+      }
+    }
+    customElements.define("match-element", MatchElement);
+    ElementRendererRegistry.use(MatchRenderer);
+    const readMode = vi.fn(() => "full");
+    const { shadowContent } = renderCustomElementSync("match-element", {
+      get "data-mode"() {
+        return readMode();
+      },
+    });
+    expect(shadowContent).toBe("matched");
+    expect(readMode).toHaveBeenCalledOnce();
+    expect(() => renderCustomElementSync("match-element", {})).toThrow(
+      /renderer for match-element not found/i,
     );
   });
 
@@ -230,7 +317,7 @@ describe("renderer agnosticism", () => {
 
     class BareElement extends globalThis.HTMLElement {}
     customElements.define("bare-element", BareElement);
-    ElementRendererRegistry.set("bare-element", ElementlessRenderer as never);
+    ElementRendererRegistry.set("bare-element", ElementlessRenderer);
 
     const rendered = renderCustomElementSync("bare-element", { title: "x" });
 

@@ -13,6 +13,17 @@ entry and the host app needs an adapter.
 4. The browser creates the shadow root while it parses the HTML. The generated
    custom-element extension calls Svelte's `hydrate()` with that root.
 
+## Handling untrusted data
+
+Choose component tags and prop names in application code. Pass user input as
+values for known fields. Avoid spreading request data onto a custom element.
+Host frameworks escape ordinary attribute values, but URLs, CSS and raw
+markup need validation appropriate to their use. Install only trusted
+renderers because they supply the HTML inside the shadow root.
+
+Hydratable components can embed props in the page even when they never
+display them. [Select public fields in the preparation hook](/server-rendering/async/#prepare-data-on-the-server).
+
 ## Package and app setup
 
 Package authors add matching browser and server exports, then build both from
