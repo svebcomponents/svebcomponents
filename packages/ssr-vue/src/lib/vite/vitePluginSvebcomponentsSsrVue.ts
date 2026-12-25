@@ -1,5 +1,10 @@
 import MagicString from "magic-string";
-import { parse as parseTemplate, NodeTypes } from "@vue/compiler-dom";
+import {
+  parse as parseTemplate,
+  NodeTypes,
+  ElementTypes,
+  Namespaces,
+} from "@vue/compiler-dom";
 import type {
   RootNode,
   TemplateChildNode,
@@ -9,6 +14,7 @@ import { parse as parseSfc } from "vue/compiler-sfc";
 import type { Plugin } from "vite";
 
 import {
+  findClosingTagNameStart,
   mayBeCustomElementTagName,
   isValidCustomElementTagName,
 } from "@svebcomponents/utils";
@@ -72,20 +78,28 @@ const vitePluginSvebcomponentsSsrVue = (
       // would apply the transform twice.
       const [filename, query] = id.split("?");
       if (!filename?.endsWith(".vue")) return null;
-      if (query !== undefined && /(^|&)vue(&|=|$)/.test(query)) return null;
+      if (query !== undefined && /(^|&)(vue|raw|url)(&|=|$)/.test(query))
+        return null;
 
       const { descriptor, errors } = parseSfc(code, { filename });
       if (errors.length > 0 || !descriptor.template) return null;
 
       const template = descriptor.template;
+      if (template.src || (template.lang && template.lang !== "html"))
+        return null;
       const templateOffset = template.loc.start.offset;
-      const ast = parseTemplate(template.content, { parseMode: "base" });
+      const ast = parseTemplate(template.content);
 
       const magicString = new MagicString(code);
       let changed = false;
 
       const visit = (node: RootNode | TemplateChildNode) => {
-        if (node.type === NodeTypes.ELEMENT && shouldRewrite(node.tag)) {
+        if (
+          node.type === NodeTypes.ELEMENT &&
+          node.ns === Namespaces.HTML &&
+          node.tagType === ElementTypes.COMPONENT &&
+          shouldRewrite(node.tag)
+        ) {
           rewriteElement(node, magicString, templateOffset);
           changed = true;
         }
@@ -133,15 +147,27 @@ const rewriteElement = (
     WRAPPER_COMPONENT_NAME,
     { storeName: true },
   );
+  const last = node.props.at(-1);
+  const hasSpread = node.props.some(
+    (prop) =>
+      prop.type === NodeTypes.DIRECTIVE && prop.name === "bind" && !prop.arg,
+  );
   magicString.appendLeft(
-    openingNameStart + tag.length,
+    last && hasSpread
+      ? templateOffset + last.loc.end.offset
+      : openingNameStart + tag.length,
     ` ${TAG_NAME_PROP}="${tag}"`,
   );
 
   // closing tag: `</` + name + `>` at the very end of the node's range.
   // Self-closing elements (`<my-el />`) have none.
   if (!node.isSelfClosing) {
-    const closingNameStart = end - 1 - tag.length;
+    const closingNameStart = findClosingTagNameStart(
+      magicString.original,
+      { start, end },
+      tag,
+    );
+    if (closingNameStart === undefined) return;
     magicString.overwrite(
       closingNameStart,
       closingNameStart + tag.length,

@@ -2,7 +2,11 @@ import { expect, test, describe } from "vitest";
 import type { Plugin, TransformResult } from "vite";
 
 import vitePluginSvebcomponentsSsrVue from "./vitePluginSvebcomponentsSsrVue.js";
-import { WRAPPER_COMPONENT_NAME } from "../shared/wrapperName.js";
+import { createSSRApp } from "vue";
+import { renderToString } from "vue/server-renderer";
+import { parse } from "vue/compiler-sfc";
+import { ElementRendererRegistry } from "@svebcomponents/ssr";
+import svebcomponents, { WRAPPER_COMPONENT_NAME } from "../index.js";
 
 const transform = async (
   code: string,
@@ -128,4 +132,59 @@ describe("vitePluginSvebcomponentsSsrVue", () => {
 
     expect(out).toBeNull();
   });
+});
+
+test("keeps closing-tag whitespace and gives the static tag priority over a spread", async () => {
+  const out = await transform(
+    '<template><my-el v-bind="attrs">hi</my-el  ></template>',
+  );
+  expect(out).toBe(
+    `<template><${WRAPPER_COMPONENT_NAME} v-bind="attrs" _tagName="my-el">hi</${WRAPPER_COMPONENT_NAME}  ></template>`,
+  );
+});
+
+test.each([
+  "<template><textarea><my-el></my-el></textarea></template>",
+  "<template><div v-pre><my-el/></div></template>",
+  "<template><svg><other-path /></svg></template>",
+  '<template lang="pug">p <my-el /></template>',
+])("preserves non-component markup in %s", async (source) => {
+  expect(await transform(source)).toBeNull();
+});
+
+test("leaves raw source requests unchanged", async () => {
+  expect(
+    await transform(
+      "<template><my-el/></template>",
+      undefined,
+      "/src/App.vue?raw",
+    ),
+  ).toBeNull();
+});
+
+test("the Vue plugin resolves transformed templates and awaits shadow markup before slots", async () => {
+  class Host extends globalThis.HTMLElement {}
+  customElements.define("vue-async-el", Host);
+  class Renderer {
+    element = new Host();
+    setAttribute(name: string, value: string) {
+      this.element.setAttribute(name, value);
+    }
+    connectedCallback() {}
+    renderShadow() {
+      return [Promise.resolve("<p>shadow</p>")];
+    }
+  }
+  ElementRendererRegistry.set(Host, Renderer as never);
+  const source = await transform(
+    '<template><vue-async-el title="a &amp; b"><span>light</span></vue-async-el></template>',
+  );
+  if (!source) throw new Error("Expected transformed Vue template");
+  const template = parse(source).descriptor.template?.content;
+  if (!template) throw new Error("Expected a Vue template");
+  const app = createSSRApp({ template });
+  app.use(svebcomponents());
+  expect(await renderToString(app)).toBe(
+    '<vue-async-el title="a &amp; b"><template shadowrootmode="open"><p>shadow</p></template><span>light</span></vue-async-el>',
+  );
 });

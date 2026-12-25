@@ -1,7 +1,7 @@
 import { expect, test, describe } from "vitest";
 import vitePluginSvebcomponentsSsr from "./vitePluginSvebcomponentsSsr";
 import type { Plugin, ResolvedConfig } from "vite";
-import { parse } from "svelte/compiler";
+import { compile, parse } from "svelte/compiler";
 
 type TransformFn = (
   code: string,
@@ -304,4 +304,74 @@ describe("async wrapper selection", () => {
     );
     expect(output).toContain(SYNC_IMPORT);
   });
+});
+
+describe("source boundaries", () => {
+  test("does not mistake quoted text for a closing tag", async () => {
+    const out = await transform('<my-el title="</my-el>"/><my-el>hi</my-el  >');
+    expect(out).toContain('title="</my-el>"');
+    expect(out).toContain("hi</CustomElementWrapper  >");
+  });
+
+  test("preserves host bindings, the module script language and the static tag after a spread", async () => {
+    const out = await transform(
+      '<script lang="ts" module>const CustomElementWrapper = {};</script><my-el {...CustomElementWrapper}/>',
+    );
+    expect(out).toContain('<script lang="ts">');
+    expect(out).toContain("import CustomElementWrapper1 from");
+    expect(out).toContain(
+      '<CustomElementWrapper1 {...CustomElementWrapper} _tagName="my-el"/>',
+    );
+    compile(out!, {});
+  });
+
+  test("preserves dynamic, mixed, shorthand and empty native slots", async () => {
+    const out = await transform(`<script>let slot = "a", n = 2;</script>
+      <my-el><i slot={n + 1}></i><i slot="row-&amp;{n}-{slot}"></i><b {slot}></b><b slot></b></my-el>`);
+    expect(out).toContain("{...{slot: (n + 1)}}");
+    expect(out).toContain('"" + "row-&" + ((n) ?? "") + "-" + ((slot) ?? "")');
+    expect(out).toContain("{...{slot: slot}}");
+    expect(out).toContain('{...{slot: ""}}');
+    compile(out!, { generate: "server" });
+    compile(out!, { generate: "client" });
+  });
+
+  test("transforms slot attributes nested deeper inside a custom element", async () => {
+    const out = await transform(
+      `<my-el><div><p slot="deep">hi</p></div></my-el>`,
+    );
+    expect(out).toContain(`<p {...{slot: "deep"}}>hi</p>`);
+    compile(out!, { generate: "server" });
+    compile(out!, { generate: "client" });
+  });
+
+  test("leaves slots owned by a Svelte component nested deeper inside a custom element intact", async () => {
+    const child = '<Child><span slot="thing">hi</span></Child>';
+    expect(await transform(`<my-el><div>${child}</div></my-el>`)).toContain(
+      child,
+    );
+  });
+
+  test("leaves slots owned by a nested Svelte component intact", async () => {
+    const child = '<Child><span slot="thing">hi</span></Child>';
+    expect(await transform(`<my-el>${child}</my-el>`)).toContain(child);
+  });
+
+  test("respects SVG namespaces and HTML inside foreignObject", async () => {
+    const out = await transform(
+      "<svg><other-path/><foreignObject><my-el/></foreignObject></svg>",
+    );
+    expect(out).toContain("<other-path/>");
+    expect(out).toContain('_tagName="my-el"');
+  });
+});
+
+test("keeps source offsets aligned after a byte order mark", async () => {
+  const out = await transform(
+    "\uFEFF<script>const n = 1;</script><x-test count={n}></x-test>",
+  );
+  expect(out).toContain(
+    '<CustomElementWrapper _tagName="x-test" count={n}></CustomElementWrapper>',
+  );
+  compile(out!, {});
 });

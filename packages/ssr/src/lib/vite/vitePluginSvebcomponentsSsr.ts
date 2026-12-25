@@ -3,7 +3,10 @@ import { parse, type AST } from "svelte/compiler";
 import { walk } from "zimmerframe";
 import MagicString from "magic-string";
 
-import { findScriptContentStart } from "@svebcomponents/utils";
+import {
+  findClosingTagNameStart,
+  findScriptContentStart,
+} from "@svebcomponents/utils";
 
 import {
   mayBeCustomElementTagName,
@@ -66,55 +69,37 @@ const detectExperimentalAsync = (
 };
 
 /**
- * Svelte 6 TODO: remove this helper once svelte no longer applies special transforms on slot attributes
- * since svelte transforms plain slot attributes on elements if they are children of components to allow for svelte 4
- * use of slots, slot attributes set for use with custom elements are sometimes erroneously removed by svelte.
- * This utility transforms plain slot attributes set on elements into objects containing a slot property,
- * that are thenbeing spread onto the element.
- * While this might break some svelte 4 legacy codebases, this is a non issue going forward,
- * since slot's are no longer supposed to be used for composition & snippets should can (& should) be used instead.
- * Example:
- * In: <WebComponentWrapper><p slot="test">hi</p></WebComponentWrapper>
- * Out: <WebComponentWrapper><p {...{slot: 'test'}}>hi</p></WebComponentWrapper>
- * While the compiler would normally do to sth like: <WebComponentWrapper test={() => `<p>hi</p>`}>,
- * it no longer does this when slot is set via the spread operator
+ * A slot on a wrapper's light DOM child is a native slot, not a Svelte 4
+ * component slot. A spread keeps Svelte from consuming the attribute. Use
+ * source spans for expressions and decoded text for literal parts.
  */
 const transformSlotAttribute = (
   node: AST.RegularElement,
   magicString: MagicString,
 ): void => {
-  const slotAttr = node.attributes.find((attr): attr is AST.Attribute => {
-    if (attr.type !== "Attribute") {
-      return false;
-    }
-    if (attr.name !== "slot") {
-      return false;
-    }
-    return true;
-  });
-  // if no string slot attribute is found, return
-  if (!slotAttr || slotAttr.value === true) return;
-
-  // there should never be more than one value for an attribute
-  const slotValue = Array.isArray(slotAttr.value)
-    ? slotAttr.value[0]
-    : slotAttr.value;
-
-  if (!slotValue) return;
-
-  const slotValueAssignment =
-    slotValue.type === "Text"
-      ? JSON.stringify(slotValue.data)
-      : `${slotValue.expression}`;
-  // replace the plain attribute with a spread
-  magicString.overwrite(
-    slotAttr.start,
-    slotAttr.end,
-    `{...{slot: ${slotValueAssignment}}}`,
-    {
-      storeName: true,
-    },
+  const slot = node.attributes.find(
+    (attr): attr is AST.Attribute =>
+      attr.type === "Attribute" && attr.name === "slot",
   );
+  if (!slot) return;
+
+  const parts =
+    slot.value === true
+      ? []
+      : Array.isArray(slot.value)
+        ? slot.value
+        : [slot.value];
+  const values = parts.map((part) => {
+    if (part.type === "Text") return JSON.stringify(part.data);
+    // The shorthand {slot} has no '=' and its expression span omits the braces.
+    if (magicString.original[slot.start] === "{") return "slot";
+    const source = magicString.original.slice(part.start + 1, part.end - 1);
+    return parts.length === 1 ? `(${source})` : `((${source}) ?? "")`;
+  });
+  const value = values.length === 1 ? values[0] : ['""', ...values].join(" + ");
+  magicString.overwrite(slot.start, slot.end, `{...{slot: ${value}}}`, {
+    storeName: true,
+  });
 };
 
 function vitePluginSvebcomponentsSsr(
@@ -124,12 +109,12 @@ function vitePluginSvebcomponentsSsr(
   // resolved lazily on first use: an explicit option wins; otherwise detect
   // from vite-plugin-svelte, whose api is populated during configResolved
   let useAsyncWrapper: boolean | undefined = options.async;
-  const importStatement = () => {
+  const importStatement = (name: string) => {
     useAsyncWrapper ??= detectExperimentalAsync(resolvedConfig);
     const wrapperSourcePackage = useAsyncWrapper
       ? ASYNC_WRAPPER_SOURCE_PACKAGE
       : WRAPPER_SOURCE_PACKAGE;
-    return `import ${WRAPPER_COMPONENT_NAME} from '${wrapperSourcePackage}';\n`;
+    return `import ${name} from '${wrapperSourcePackage}';\n`;
   };
 
   return {
@@ -159,119 +144,93 @@ function vitePluginSvebcomponentsSsr(
         return null;
       }
 
-      const { instance, fragment } = parse(code, {
-        filename: id,
-        modern: true,
-      });
+      // Svelte strips a leading BOM before calculating AST positions.
+      const { instance, fragment, module } = parse(
+        code.replace(/^\uFEFF/, " "),
+        {
+          filename: id,
+          modern: true,
+        },
+      );
 
       const magicString = new MagicString(code);
       let shouldAddImport = false;
+      // Avoid shadowing a component or binding already used by the host.
+      let wrapper = WRAPPER_COMPONENT_NAME;
+      let suffix = 0;
+      while (code.includes(wrapper))
+        wrapper = WRAPPER_COMPONENT_NAME + ++suffix;
 
-      if (fragment) {
-        walk(
-          fragment as AST.SvelteNode,
-          {
-            webComponents: [],
-          } as {
-            // keep track of the web components we're descending into
-            webComponents: string[];
+      walk(
+        fragment as AST.SvelteNode,
+        { inWrapper: false, html: true },
+        {
+          Component(_node, { next, state }) {
+            // A nested Svelte component owns its own legacy named slots.
+            next({ ...state, inWrapper: false });
           },
-          {
-            RegularElement(node, { next, state }) {
-              /**
-               * AST Node Enter
-               */
-              // Svelte 6 TODO: remove this if block & the array keeping track of ancestor WCs once slots are no longer transformed
-              if (state.webComponents.length > 0) {
-                transformSlotAttribute(node, magicString);
-              }
-              let originalTagName: string | undefined;
-              // Cheap fast path first (avoids the regex for the vast
-              // majority of elements), then fully validate against the HTML
-              // spec's PotentialCustomElementName grammar so reserved
-              // SVG/MathML names like `font-face` or `annotation-xml` aren't
-              // mistaken for custom elements.
-              if (
-                mayBeCustomElementTagName(node.name) &&
-                isValidCustomElementTagName(node.name)
-              ) {
-                originalTagName = node.name;
-                state.webComponents.push(originalTagName);
+          RegularElement(node, { next, state }) {
+            if (state.inWrapper) transformSlotAttribute(node, magicString);
 
-                // replace ce opening name with wrapper component opening tag
-                const openingTagNameStart = node.start + 1;
-                const openingTagNameEnd =
-                  openingTagNameStart + originalTagName.length;
-                magicString.overwrite(
-                  openingTagNameStart,
-                  openingTagNameEnd,
-                  WRAPPER_COMPONENT_NAME,
-                  {
-                    storeName: true,
-                  },
-                );
+            const tag = node.name;
+            const html =
+              tag === "foreignObject" ||
+              (state.html && tag !== "svg" && tag !== "math");
+            if (
+              !html ||
+              !mayBeCustomElementTagName(tag) ||
+              !isValidCustomElementTagName(tag)
+            ) {
+              // Keep the wrapper context: a slot attribute on a deeper
+              // descendant of a custom element (e.g. inside a <div>) must
+              // still be rewritten. Only a nested Svelte component resets it.
+              next({ html, inWrapper: state.inWrapper });
+              return;
+            }
 
-                // pass the original tag name as a prop to the wrapper component
-                magicString.appendLeft(
-                  openingTagNameEnd,
-                  ` ${WRAPPER_TAG_NAME_PROP}="${originalTagName}"`,
-                );
+            const start = node.start + 1;
+            magicString.overwrite(start, start + tag.length, wrapper, {
+              storeName: true,
+            });
+            // A spread may contain arbitrary prop names. Keep the tag chosen by
+            // the template even when a spread happens to contain _tagName.
+            const last = node.attributes.at(-1);
+            const insertAt =
+              last &&
+              node.attributes.some((attr) => attr.type === "SpreadAttribute")
+                ? last.end
+                : start + tag.length;
+            magicString.appendLeft(
+              insertAt,
+              ` ${WRAPPER_TAG_NAME_PROP}="${tag}"`,
+            );
 
-                // Find the ce's closing tag, searching backwards from the
-                // node's last character (`node.end` is exclusive, so we use
-                // `node.end - 1` — otherwise a same-tag parent's closing tag,
-                // which starts exactly at a nested child's `node.end`, would be
-                // matched for the child and corrupt the mapping).
-                const closingTagStart = code.lastIndexOf(
-                  `</${originalTagName}>`,
-                  node.end - 1,
-                );
-                // If no closing tag exists within this element's range, it is
-                // self-closing (`<my-widget />`). `lastIndexOf` returns -1 in
-                // that case, or an index before this node's start when the only
-                // match belongs to an earlier same-tag sibling. Either way, skip
-                // the closing-tag overwrite: a self-closing
-                // `<CustomElementWrapper _tagName="..." ... />` is valid Svelte.
-                if (closingTagStart >= node.start) {
-                  const closingTagNameStart = closingTagStart + 2; // Index after '</'
-                  const closingTagNameEnd =
-                    closingTagNameStart + originalTagName.length;
-                  // replace ce closing tag with wrapper component closing tag
-                  magicString.overwrite(
-                    closingTagNameStart,
-                    closingTagNameEnd,
-                    WRAPPER_COMPONENT_NAME,
-                    { storeName: true },
-                  );
-                }
-
-                shouldAddImport = true;
-              }
-              /**
-               * Descend to children AST Nodes
-               */
-              next(state);
-              /**
-               * AST Node Leave
-               */
-              // TODO: `slot` attribute is processed by svelte compiler when an element is nested inside a component,
-              if (originalTagName) {
-                state.webComponents.pop();
-              }
-            },
+            const close = findClosingTagNameStart(code, node, tag);
+            if (close !== undefined) {
+              magicString.overwrite(close, close + tag.length, wrapper, {
+                storeName: true,
+              });
+            }
+            shouldAddImport = true;
+            next({ html, inWrapper: true });
           },
-        );
-      }
+        },
+      );
 
       if (shouldAddImport) {
         const scriptNode = instance;
         if (scriptNode) {
           magicString.appendLeft(
             findScriptContentStart(code, scriptNode),
-            importStatement(),
+            importStatement(wrapper),
           );
         } else {
-          magicString.prepend(`<script>\n${importStatement()}</script>\n`);
+          // Both script blocks must use the same language.
+          const lang = module?.attributes.find((attr) => attr.name === "lang");
+          const language = lang ? " " + code.slice(lang.start, lang.end) : "";
+          magicString.prepend(
+            `<script${language}>\n${importStatement(wrapper)}</script>\n`,
+          );
         }
       }
 

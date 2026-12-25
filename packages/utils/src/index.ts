@@ -31,7 +31,9 @@ export const camelizeKebabCase = (str: string) =>
  *
  * @see https://html.spec.whatwg.org/multipage/custom-elements.html#valid-custom-element-name
  */
-const potentialCustomElementNameRegex = /^[a-z][.0-9_a-z-]*-[.0-9_a-z-]*$/;
+// Check for the required dash separately so a rejected name with many
+// dashes never backtracks over the same suffixes.
+const potentialCustomElementNameRegex = /^[a-z][.0-9_a-z-]*$/;
 
 /**
  * Names that match the PotentialCustomElementName grammar (they contain a
@@ -67,8 +69,33 @@ export const mayBeCustomElementTagName = (tagName: string) =>
  * @see https://html.spec.whatwg.org/multipage/custom-elements.html#valid-custom-element-name
  */
 export const isValidCustomElementTagName = (tagName: string) =>
+  mayBeCustomElementTagName(tagName) &&
   potentialCustomElementNameRegex.test(tagName) &&
   !reservedCustomElementNames.has(tagName);
+
+/**
+ * Locates the name in an element's closing tag. Parser offsets are exclusive
+ * at the end. Work backwards from that exact boundary so text resembling an
+ * end tag in an attribute or child cannot be mistaken for the closing tag.
+ */
+export const findClosingTagNameStart = (
+  code: string,
+  element: { start: number; end: number },
+  tagName: string,
+): number | undefined => {
+  let end = element.end - 1;
+  if (!tagName || code[end] !== ">") return undefined;
+  while (end > element.start && /[\t\n\f\r ]/.test(code[end - 1]!)) end--;
+  const start = end - tagName.length;
+  if (
+    start - 2 <= element.start ||
+    !code.startsWith("</", start - 2) ||
+    code.slice(start, end).toLowerCase() !== tagName.toLowerCase()
+  ) {
+    return undefined;
+  }
+  return start;
+};
 
 /**
  * The subset of a parsed Svelte `<script>` node needed to locate where its

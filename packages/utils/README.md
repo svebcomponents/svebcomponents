@@ -23,5 +23,12 @@ import {
 These helpers form an internal boundary between the build and SSR packages.
 Their behavior follows the needs of those packages and may change before 1.0.
 
+The source transforms use two helpers with parser offsets.
+`findScriptContentStart(code, script)` returns the offset after the opening
+script tag. `findClosingTagNameStart(code, element, tagName)` returns the
+offset of the closing tag's name, or `undefined` for a self-closing element.
+The element span includes its opening tag and ends immediately after the
+closing `>`.
+
 See [Author components](https://svebcomponents.dev/authoring/) for tag and prop
 naming conventions.
