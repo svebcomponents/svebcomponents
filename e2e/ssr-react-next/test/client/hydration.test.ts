@@ -45,7 +45,7 @@ interface Diagnostics {
  */
 const open = async (
   route: string,
-  readySelector = "sync-component, simple-component",
+  readySelector?: string,
 ): Promise<[Page, Diagnostics]> => {
   const page = await browser.newPage();
   const diagnostics: Diagnostics = { pageErrors: [], consoleErrors: [] };
@@ -60,8 +60,14 @@ const open = async (
   await page.goto(`${baseUrl}${route}`, { waitUntil: "networkidle" });
   // networkidle only means the bundle arrived: a streamed boundary may still
   // be showing its fallback, and hydration is concurrent even once it is not
-  await page.waitForSelector(readySelector, { state: "attached" });
-  await page.waitForTimeout(300);
+  if (readySelector) {
+    await page.waitForSelector(readySelector, { state: "attached" });
+  } else {
+    await page.waitForFunction((selector) => {
+      const host = document.querySelector(selector);
+      return host?.matches(":defined") && host.shadowRoot?.querySelector("h1");
+    }, "sync-component, simple-component");
+  }
 
   return [page, diagnostics];
 };
@@ -74,10 +80,12 @@ const inspect = (page: Page, tag: string) =>
       heading: element?.shadowRoot?.querySelector("h1")?.textContent ?? null,
       count: element?.shadowRoot?.querySelector("#count")?.textContent ?? null,
       note: element?.shadowRoot?.querySelector("#note")?.textContent ?? null,
-      prepared: element?.shadowRoot?.querySelector("#prepared")?.textContent ?? null,
+      prepared:
+        element?.shadowRoot?.querySelector("#prepared")?.textContent ?? null,
       // a template left in the light DOM means the parser never adopted it,
       // which is what a client-side re-render produces
-      strayTemplate: document.querySelector("template[shadowrootmode]") !== null,
+      strayTemplate:
+        document.querySelector("template[shadowrootmode]") !== null,
       lightDomChild: document.querySelector("#light-dom") !== null,
     };
   }, tag);
@@ -105,8 +113,6 @@ describe.each([
     await page.close();
   });
 });
-
-
 
 test("a streamed boundary with no custom element in it hydrates cleanly", async () => {
   // the control: isolates a harness or Next problem from anything the
@@ -148,7 +154,13 @@ test("the hydrated element stays reactive to attribute updates", async () => {
   await page.evaluate(() => {
     document.querySelector("sync-component")?.setAttribute("count", "9");
   });
-  await page.waitForTimeout(100);
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector("sync-component")
+        ?.shadowRoot?.querySelector("#count")?.textContent ===
+      "Count: number-9",
+  );
 
   const result = await inspect(page, "sync-component");
   expect(result.count).toBe("Count: number-9");
@@ -162,13 +174,20 @@ test("an App Router client transition mounts the element without a hydration err
   // A value stored on window distinguishes a Next client transition from a
   // document navigation, which would create a new global object.
   await page.evaluate(() => {
-    (window as typeof window & { __navigationSentinel?: boolean })
-      .__navigationSentinel = true;
+    (
+      window as typeof window & { __navigationSentinel?: boolean }
+    ).__navigationSentinel = true;
   });
   await page.click("#to-rsc-async");
   await page.waitForURL(`${baseUrl}/rsc-async`);
   await page.waitForSelector("simple-component", { state: "attached" });
-  await page.waitForTimeout(300);
+  await page.waitForFunction(
+    () =>
+      document
+        .querySelector("simple-component")
+        ?.shadowRoot?.querySelector("#prepared")?.textContent ===
+      "Prepared: none",
+  );
 
   expect(
     await page.evaluate(

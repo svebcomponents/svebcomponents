@@ -4,7 +4,7 @@
 import { Fragment, jsxDEV as reactJsxDev } from "react/jsx-dev-runtime";
 import type { ReactElement } from "react";
 
-import { CustomElement } from "./runtime/CustomElement.js";
+import { JsxCustomElement } from "./runtime/CustomElement.js";
 import { interceptJsx } from "./shared/interceptJsx.js";
 
 export { Fragment };
@@ -20,7 +20,7 @@ export const jsxDEV: typeof reactJsxDev = (
 ) =>
   interceptJsx(
     (t, p, k) => reactJsxDev(t, p, k, isStatic, source, self),
-    CustomElement,
+    JsxCustomElement,
     type,
     props,
     key,

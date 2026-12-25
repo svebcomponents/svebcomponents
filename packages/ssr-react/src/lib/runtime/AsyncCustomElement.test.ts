@@ -1,11 +1,13 @@
 import { expect, test, describe, vi } from "vitest";
 import { createElement } from "react";
-import { renderToStaticMarkup } from "react-dom/server";
+import { renderToReadableStream, renderToStaticMarkup } from "react-dom/server";
 
 import "@svebcomponents/ssr";
 import { ElementRendererRegistry } from "@svebcomponents/ssr";
 import { SvelteCustomElementRenderer } from "@svebcomponents/ssr";
 
+import { jsx, jsxs } from "../jsx-runtime.react-server.js";
+import { jsxDEV } from "../jsx-dev-runtime.react-server.js";
 import { CustomElement } from "./AsyncCustomElement.js";
 
 /**
@@ -18,7 +20,10 @@ const serverComponent = (renderer: { push(value: string): void }) => {
 };
 
 let tagCounter = 0;
-const registerElement = (options: { prepare?: () => void | Promise<void> }) => {
+const registerElement = (options: {
+  prepare?: () => void | Promise<void>;
+  hydratable?: boolean;
+}) => {
   const tagName = `test-async-element-${++tagCounter}`;
 
   class ClientElement extends globalThis.HTMLElement {
@@ -34,7 +39,7 @@ const registerElement = (options: { prepare?: () => void | Promise<void> }) => {
         serverComponent as never,
         ClientElement as never,
         tag,
-        undefined,
+        options.hydratable ? (serverComponent as never) : undefined,
         options.prepare,
       );
     }
@@ -48,6 +53,27 @@ const registerElement = (options: { prepare?: () => void | Promise<void> }) => {
 };
 
 describe("CustomElement (RSC)", () => {
+  test("keeps React refs out of preparation, hydration and the RSC payload", async () => {
+    const prepare = vi.fn(() => Promise.resolve());
+    const tag = registerElement({ prepare, hydratable: true });
+    const data = { id: 1 };
+    const element = await CustomElement({
+      tag,
+      ref: { current: "private" },
+      data,
+    });
+    expect(prepare).toHaveBeenCalledWith(
+      expect.objectContaining({ props: { data } }),
+    );
+    expect(element.props).toMatchObject({ props: { data } });
+    expect(element.props).not.toHaveProperty("props.ref");
+    const html = renderToStaticMarkup(element);
+    expect(html).toContain(
+      'data-svebcomponents-ssr-props>{"data":{"id":1}}</script>',
+    );
+    expect(html).not.toContain("private");
+  });
+
   test("emits the shadow template as the element's first child", async () => {
     const tag = registerElement({});
 
@@ -93,4 +119,33 @@ describe("CustomElement (RSC)", () => {
       CustomElement({ tag: "unregistered-rsc-element" }),
     ).rejects.toThrow(/not found/i);
   });
+});
+
+test("the automatic server runtimes await preparation and preserve keyed light DOM", async () => {
+  const prepare = vi.fn(() => Promise.resolve());
+  const tag = registerElement({ prepare });
+  const children = [jsx("span", { children: "first" }, "one"), "second"];
+  const props = { tag: "label", children };
+  const elements = [
+    jsx(tag as never, { ...props, children: children[0] }, "single"),
+    jsxs(tag as never, props, "multiple"),
+    jsxDEV(tag as never, props, "dev", true),
+  ];
+  expect(elements.map((element) => element.key)).toEqual([
+    "single",
+    "multiple",
+    "dev",
+  ]);
+  for (const element of elements) {
+    const html = await new Response(
+      await renderToReadableStream(element),
+    ).text();
+    expect(html).toContain(
+      `<${tag} tag="label"><template shadowrootmode="open">`,
+    );
+    expect(html).toContain("<p>hello</p>");
+    const tail = element.key === "single" ? "" : "second";
+    expect(html).toContain(`</template><span>first</span>${tail}</${tag}>`);
+  }
+  expect(prepare).toHaveBeenCalledTimes(3);
 });

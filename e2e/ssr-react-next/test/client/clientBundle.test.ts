@@ -50,7 +50,11 @@ test("the client bundle does not carry the server-rendering stack", async () => 
 
   page.on("response", (response) => {
     const url = response.url();
-    if (url.endsWith(".js") && url.startsWith(baseUrl)) scripts.push(url);
+    if (
+      response.request().resourceType() === "script" &&
+      new URL(url).origin === baseUrl
+    )
+      scripts.push(url);
   });
 
   // a route whose element goes through the sync wrapper, so the JSX runtime
@@ -62,7 +66,10 @@ test("the client bundle does not carry the server-rendering stack", async () => 
 
   const offenders: string[] = [];
   for (const url of scripts) {
-    const source = await (await fetch(url)).text();
+    const response = await fetch(url);
+    expect(response.ok, url).toBe(true);
+    const source = await response.text();
+    expect(source.length, url).toBeGreaterThan(0);
     for (const marker of serverOnlyMarkers) {
       if (source.includes(marker)) {
         offenders.push(`${url.replace(baseUrl, "")} contains "${marker}"`);

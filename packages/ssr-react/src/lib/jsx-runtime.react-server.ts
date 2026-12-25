@@ -26,14 +26,14 @@ import {
 } from "react/jsx-runtime";
 import type { ReactElement } from "react";
 
-import { CustomElement } from "./runtime/AsyncCustomElement.js";
+import { JsxCustomElement } from "./runtime/AsyncCustomElement.js";
 import { interceptJsx } from "./shared/interceptJsx.js";
 
 export { Fragment };
 export type { JSX } from "react/jsx-runtime";
 
 export const jsx: typeof reactJsx = (type, props, key) =>
-  interceptJsx(reactJsx, CustomElement, type, props, key) as ReactElement;
+  interceptJsx(reactJsx, JsxCustomElement, type, props, key) as ReactElement;
 
 export const jsxs: typeof reactJsxs = (type, props, key) =>
-  interceptJsx(reactJsxs, CustomElement, type, props, key) as ReactElement;
+  interceptJsx(reactJsxs, JsxCustomElement, type, props, key) as ReactElement;

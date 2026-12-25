@@ -38,7 +38,9 @@ describe("server component routes", () => {
     // simple-component both awaits while rendering and has an async
     // SsrPrepare hook — the sync wrapper degrades to client-only on it
     expect(html).toContain('<p id="async-label">Async: resolved</p>');
-    expect(html).toContain('<p id="prepared">Prepared: adjacent server module</p>');
+    expect(html).toContain(
+      '<p id="prepared">Prepared: adjacent server module</p>',
+    );
   });
 
   test("an element inside a Suspense boundary survives out-of-order streaming", async () => {
@@ -99,13 +101,12 @@ describe("flight payload", () => {
     ["/rsc-async"],
     ["/rsc-async-streamed"],
     ["/rsc-async-plain-tag"],
-  ])(
-    "%s does not replay the shadow template to the client",
-    async (route) => {
-      const html = await fetchRoute(route);
+  ])("%s does not replay the shadow template to the client", async (route) => {
+    const html = await fetchRoute(route);
 
-      expect(html).toContain('<template shadowrootmode="open">');
-      expect(flightPayload(html)).not.toContain("shadowrootmode");
-    },
-  );
+    expect(html).toContain('<template shadowrootmode="open">');
+    const payload = flightPayload(html);
+    expect(payload.length).toBeGreaterThan(0);
+    expect(payload).not.toContain("shadowrootmode");
+  });
 });

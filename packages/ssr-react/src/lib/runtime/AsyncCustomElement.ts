@@ -1,3 +1,5 @@
+import { filterHostProps } from "@svebcomponents/utils";
+import type { JsxCustomElementProps } from "../shared/interceptJsx.js";
 import { createElement, type ReactElement } from "react";
 
 import { renderCustomElement } from "@svebcomponents/ssr";
@@ -40,11 +42,20 @@ export type { CustomElementProps } from "./CustomElement.js";
  * <CustomElement tag="my-component" title="Hello" count={5} />;
  * ```
  */
-export const CustomElement = async ({
+export const CustomElement = ({
   tag,
   children,
   ...props
-}: CustomElementProps): Promise<ReactElement> => {
+}: CustomElementProps): Promise<ReactElement> =>
+  JsxCustomElement({ tag, props, children });
+
+export const JsxCustomElement = async ({
+  tag,
+  // A React ref must reach neither the renderer nor the Flight payload.
+  props: { ref: _ref, ...incoming },
+  children,
+}: JsxCustomElementProps): Promise<ReactElement> => {
+  const props = filterHostProps(incoming);
   const rendered = await renderCustomElement(tag, props);
 
   return createElement(

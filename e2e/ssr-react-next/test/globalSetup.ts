@@ -1,4 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { createRequire } from "node:module";
+import { once } from "node:events";
 import { createServer } from "node:net";
 import { fileURLToPath } from "node:url";
 
@@ -38,13 +40,17 @@ const waitForServer = async (
 ): Promise<void> => {
   const deadline = Date.now() + 60_000;
   while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
+    if (child.exitCode !== null || child.signalCode !== null) {
       throw new Error(
-        `next start exited with code ${String(child.exitCode)}:\n${log()}`,
+        `next start exited with code ${String(child.signalCode ?? child.exitCode)}:\n${log()}`,
       );
     }
     try {
-      const response = await fetch(baseUrl, { redirect: "manual" });
+      const response = await fetch(baseUrl, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(2000),
+      });
+      await response.body?.cancel();
       // any response at all means the listener is up; the routes assert content
       if (response.status < 500) return;
     } catch {
@@ -69,8 +75,15 @@ export default async function setup(project: TestProject): Promise<() => void> {
   const baseUrl = `http://127.0.0.1:${String(port)}`;
 
   const child = spawn(
-    "next",
-    ["start", "--port", String(port), "--hostname", "127.0.0.1"],
+    process.execPath,
+    [
+      createRequire(import.meta.url).resolve("next/dist/bin/next"),
+      "start",
+      "--port",
+      String(port),
+      "--hostname",
+      "127.0.0.1",
+    ],
     { cwd: appDir, stdio: ["ignore", "pipe", "pipe"], shell: false },
   );
 
@@ -79,6 +92,7 @@ export default async function setup(project: TestProject): Promise<() => void> {
   child.stderr?.on("data", (chunk: Buffer) => (output += chunk.toString()));
 
   try {
+    await once(child, "spawn");
     await waitForServer(baseUrl, child, () => output);
   } catch (error) {
     child.kill("SIGKILL");
