@@ -181,7 +181,10 @@ function vitePluginSvebcomponentsSsr(
               !mayBeCustomElementTagName(tag) ||
               !isValidCustomElementTagName(tag)
             ) {
-              next({ html, inWrapper: false });
+              // Keep the wrapper context: a slot attribute on a deeper
+              // descendant of a custom element (e.g. inside a <div>) must
+              // still be rewritten. Only a nested Svelte component resets it.
+              next({ html, inWrapper: state.inWrapper });
               return;
             }
 

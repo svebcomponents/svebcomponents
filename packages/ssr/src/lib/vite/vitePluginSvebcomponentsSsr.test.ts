@@ -336,6 +336,22 @@ describe("source boundaries", () => {
     compile(out!, { generate: "client" });
   });
 
+  test("transforms slot attributes nested deeper inside a custom element", async () => {
+    const out = await transform(
+      `<my-el><div><p slot="deep">hi</p></div></my-el>`,
+    );
+    expect(out).toContain(`<p {...{slot: "deep"}}>hi</p>`);
+    compile(out!, { generate: "server" });
+    compile(out!, { generate: "client" });
+  });
+
+  test("leaves slots owned by a Svelte component nested deeper inside a custom element intact", async () => {
+    const child = '<Child><span slot="thing">hi</span></Child>';
+    expect(await transform(`<my-el><div>${child}</div></my-el>`)).toContain(
+      child,
+    );
+  });
+
   test("leaves slots owned by a nested Svelte component intact", async () => {
     const child = '<Child><span slot="thing">hi</span></Child>';
     expect(await transform(`<my-el>${child}</my-el>`)).toContain(child);
