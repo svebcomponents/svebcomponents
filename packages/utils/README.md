@@ -22,7 +22,8 @@ import {
 
 The adapters use `isReservedHostProp(name, value)` and
 `filterHostProps(props)` to omit prototype keys, raw HTML setters and
-string-valued `on*` attributes. Application code still chooses trusted
+string values for browser event handler attributes such as `onclick` (props
+that only start with "on", like `online` or `once`, are kept). Application code still chooses trusted
 prop names and validates values for their intended use.
 
 These helpers form an internal boundary between the build and SSR packages.

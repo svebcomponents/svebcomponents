@@ -124,7 +124,14 @@ test("filters inline handlers and raw HTML but preserves listeners and ordinary 
       on: "yes",
       "data-onclick": "ok",
       online: true,
+      once: "yes",
+      only: "mobile",
+      onboarding: "step-1",
+      oncustomevent: "not a browser handler",
       onfocus: "omit",
+      ontouchstart: "omit",
+      onPointerDown: "omit",
+      ononline: "omit",
       ONLOAD: "omit",
       innerHTML: "omit",
       outerHTML: "omit",
@@ -133,5 +140,14 @@ test("filters inline handlers and raw HTML but preserves listeners and ordinary 
       constructor: {},
       prototype: {},
     }),
-  ).toStrictEqual({ onClick, on: "yes", "data-onclick": "ok", online: true });
+  ).toStrictEqual({
+    onClick,
+    on: "yes",
+    "data-onclick": "ok",
+    online: true,
+    once: "yes",
+    only: "mobile",
+    onboarding: "step-1",
+    oncustomevent: "not a browser handler",
+  });
 });

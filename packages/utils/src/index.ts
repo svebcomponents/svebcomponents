@@ -105,10 +105,58 @@ export const findScriptContentStart = (
 };
 
 /**
+ * Event handler content attributes a browser compiles into inline script.
+ * Covers the HTML spec's GlobalEventHandlers, WindowEventHandlers and
+ * DocumentAndElementEventHandlers plus attributes added by the pointer, touch,
+ * animation, transition, fullscreen, selection and SVG specs and common
+ * vendor-prefixed ones. Names are lowercase without the leading "on".
+ */
+const INLINE_EVENT_HANDLER_NAMES: ReadonlySet<string> = new Set(
+  (
+    "abort activate afterprint animationcancel animationend animationiteration " +
+    "animationstart appinstalled auxclick beforecopy beforecut beforeinput " +
+    "beforeinstallprompt beforematch beforepaste beforeprint beforetoggle " +
+    "beforeunload beforexrselect begin blur cancel canplay canplaythrough " +
+    "change click close command contentvisibilityautostatechange contextlost " +
+    "contextmenu contextrestored copy cuechange cut dblclick devicemotion " +
+    "deviceorientation deviceorientationabsolute drag dragend dragenter " +
+    "dragexit dragleave dragover dragstart drop durationchange emptied end " +
+    "ended error focus focusin focusout formdata fullscreenchange " +
+    "fullscreenerror gotpointercapture hashchange input invalid keydown " +
+    "keypress keyup languagechange load loadeddata loadedmetadata loadend " +
+    "loadstart lostpointercapture message messageerror mousedown mouseenter " +
+    "mouseleave mousemove mouseout mouseover mouseup mousewheel offline " +
+    "online orientationchange pagehide pagereveal pageshow pageswap paste " +
+    "pause play playing pointercancel pointerdown pointerenter pointerleave " +
+    "pointerlockchange pointerlockerror pointermove pointerout pointerover " +
+    "pointerrawupdate pointerup popstate progress ratechange readystatechange " +
+    "rejectionhandled repeat reset resize scroll scrollend scrollsnapchange " +
+    "scrollsnapchanging search securitypolicyviolation seeked seeking select " +
+    "selectionchange selectstart slotchange stalled storage submit suspend " +
+    "timeupdate toggle touchcancel touchend touchmove touchstart " +
+    "transitioncancel transitionend transitionrun transitionstart " +
+    "unhandledrejection unload visibilitychange volumechange waiting " +
+    "webkitanimationend webkitanimationiteration webkitanimationstart " +
+    "webkitfullscreenchange webkitfullscreenerror webkittransitionend wheel zoom"
+  ).split(" "),
+);
+
+/** Whether a browser would treat this attribute name as an inline listener. */
+export const isInlineEventHandlerName = (name: string): boolean => {
+  const lower = name.toLowerCase();
+  return (
+    lower.length > 2 &&
+    lower.startsWith("on") &&
+    INLINE_EVENT_HANDLER_NAMES.has(lower.slice(2))
+  );
+};
+
+/**
  * Custom-element hosts can turn a string into executable markup or an
- * inline listener even after normal attribute escaping. Use Svelte's SSR
- * spread convention for on* strings, preserving function listeners and
- * the literal attribute "on". Hosts still have to choose trusted prop names.
+ * inline listener even after normal attribute escaping. Drop string values
+ * for real event handler attributes (onclick, onload, ...), preserving
+ * function listeners and ordinary props that merely start with "on" such as
+ * `online`, `once` or `only`. Hosts still have to choose trusted prop names.
  */
 export const isReservedHostProp = (name: string, value: unknown): boolean =>
   name === "__proto__" ||
@@ -117,7 +165,7 @@ export const isReservedHostProp = (name: string, value: unknown): boolean =>
   name === "innerHTML" ||
   name === "outerHTML" ||
   name === "dangerouslySetInnerHTML" ||
-  (typeof value === "string" && name.length > 2 && /^on/i.test(name));
+  (typeof value === "string" && isInlineEventHandlerName(name));
 
 /** Keep the same host prop policy on both sides of hydration. */
 export const filterHostProps = (props: Record<string, unknown>) =>
