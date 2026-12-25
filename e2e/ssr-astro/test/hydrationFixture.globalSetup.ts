@@ -15,7 +15,7 @@ import Page from "../src/Page.astro";
  */
 export default async function setup(): Promise<void> {
   const container = await AstroContainer.create();
-  const fixture = await container.renderToString(Page as never, {
+  const fixture = await container.renderToString(Page, {
     props: { title: "Hydration Test" },
   });
 

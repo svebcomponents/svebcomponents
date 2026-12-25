@@ -15,10 +15,11 @@
     "@changesets/cli": "catalog:",
     "eslint": "catalog:",
     "prettier": "catalog:",
-    "turbo": "catalog:"
+    "turbo": "catalog:",
+    "typescript": "catalog:"
   },
   "packageManager": "pnpm@11.17.0",
   "engines": {
-    "node": ">=20.19.0"
+    "node": "^22.23.4 || >=24.11.0"
   }
 }

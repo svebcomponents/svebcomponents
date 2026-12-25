@@ -16,6 +16,16 @@ const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "sveb-astro-"));
 afterAll(() => fs.rm(tmpDir, { recursive: true, force: true }));
 
 let fileCounter = 0;
+const loadRequest = async (plugin: Plugin, id: string) => {
+  const handler = plugin.load;
+  if (typeof handler !== "function") throw new Error("expected a load hook");
+  return handler.call({} as never, id, {
+    rawId: id,
+    attributes: {},
+    phase: "evaluation",
+  });
+};
+
 const load = async (
   source: string,
   plugin: Plugin = vitePluginSvebcomponentsSsrAstro(),
@@ -24,9 +34,7 @@ const load = async (
   const filename = path.join(tmpDir, `Component${++fileCounter}${suffix}`);
   await fs.writeFile(filename, source);
 
-  const handler = plugin.load;
-  if (typeof handler !== "function") throw new Error("expected a load hook");
-  const result = await handler.call({} as never, filename);
+  const result = await loadRequest(plugin, filename);
   if (result === null || result === undefined) return null;
   return typeof result === "string" ? result : (result.code ?? null);
 };
@@ -128,11 +136,8 @@ describe("vitePluginSvebcomponentsSsrAstro", () => {
 
   test("ignores astro sub-requests, which astro serves from its own cache", async () => {
     const plugin = vitePluginSvebcomponentsSsrAstro();
-    const handler = plugin.load;
-    if (typeof handler !== "function") throw new Error("expected a load hook");
-
-    const result = await handler.call(
-      {} as never,
+    const result = await loadRequest(
+      plugin,
       "/src/Component.astro?astro&type=script&index=0",
     );
 

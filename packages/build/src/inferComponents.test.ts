@@ -192,6 +192,11 @@ const clientPipeline = [
   "svelte",
   "svebcomponents:guard-custom-element-define",
 ];
+const ssrClientPipeline = [
+  "svebcomponents:dedupe",
+  "svebcomponents:guard-svelte-dom-init",
+  ...clientPipeline.slice(1),
+];
 const ssrPipeline = [
   "svebcomponents:strip-svelte-module-types",
   "svebcomponents:strip-custom-element-options",
@@ -236,7 +241,7 @@ describe("infer components", () => {
     mockComponentEntriesOnly();
     const inferredComponents = inferComponents(ssrPackageJson);
     expectConfigsToMatch(inferredComponents, manualSSRConfig, [
-      clientPipeline,
+      ssrClientPipeline,
       ssrPipeline,
       hydrationHostPipeline,
     ]);
@@ -259,7 +264,7 @@ describe("infer components", () => {
     const inferredComponents = inferComponents(multipleComponentsPackageJson);
     expectConfigsToMatch(inferredComponents, manualMultipleComponentsConfig, [
       clientPipeline,
-      clientPipeline,
+      ssrClientPipeline,
       ssrPipeline,
       hydrationHostPipeline,
     ]);

@@ -5,8 +5,11 @@ Manifest.
 
 ## Installation
 
+The CLI requires Node 22.18 or later on the 22.x line, or Node 24.11 and
+above. Use Svelte 5.55.7 or later in the 5.x line.
+
 ```bash
-pnpm add -D @svebcomponents/build
+pnpm add -D @svebcomponents/build 'svelte@^5.55.7'
 ```
 
 ```json

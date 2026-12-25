@@ -1,5 +1,8 @@
 import { readFile, readdir } from "node:fs/promises";
-import { createRequire } from "node:module";
+import {
+  createMarkdownProcessor,
+  parseFrontmatter,
+} from "@astrojs/markdown-remark";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -13,12 +16,6 @@ const repositoryRoot = path.resolve(docsRoot, "../../../../..");
 const packagesRoot = path.join(repositoryRoot, "packages");
 const siteUrl = new URL("https://svebcomponents.dev/");
 
-// Astro owns the heading algorithm. Resolve its Markdown processor from Astro's
-// dependency graph so this script cannot drift from the installed Astro version.
-const requireFromAstro = createRequire(import.meta.resolve("astro"));
-const { createMarkdownProcessor, parseFrontmatter } = await import(
-  requireFromAstro.resolve("@astrojs/markdown-remark")
-);
 const markdownProcessor = await createMarkdownProcessor({
   remarkPlugins: [remarkStripLeadingH1],
   syntaxHighlight: false,
@@ -29,6 +26,13 @@ const walk = async (directory, extensions) => {
   const files = [];
 
   for (const entry of entries) {
+    // Only scan authored files. Build outputs can contain deleted routes,
+    // third-party dependencies and generated fixtures.
+    if (
+      entry.isDirectory() &&
+      ["node_modules", "dist", ".turbo"].includes(entry.name)
+    )
+      continue;
     const target = path.join(directory, entry.name);
     if (entry.isDirectory()) files.push(...(await walk(target, extensions)));
     if (

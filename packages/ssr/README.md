@@ -14,7 +14,7 @@ The SSR packages are in beta. Their APIs may change before 1.0.
 Install this package in a Svelte host or when you write a host adapter:
 
 ```bash
-pnpm add @svebcomponents/ssr
+pnpm add @svebcomponents/ssr 'svelte@^5.55.7'
 ```
 
 React, Vue, and Astro apps install this runtime with their host package. The

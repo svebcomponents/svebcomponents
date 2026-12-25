@@ -11,11 +11,12 @@ const transform = async (
 ): Promise<string | null> => {
   const handler = plugin.transform;
   if (typeof handler !== "function") throw new Error("expected a transform");
-  const result = (await handler.call(
-    {} as never,
-    code,
-    id,
-  )) as TransformResult | null;
+  const result = (await handler.call({} as never, code, id, {
+    rawId: id,
+    attributes: {},
+    phase: "evaluation",
+    moduleType: "js",
+  })) as TransformResult | null;
   if (result === null) return null;
   return typeof result === "string" ? result : (result.code ?? null);
 };

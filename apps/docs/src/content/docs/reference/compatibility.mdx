@@ -7,25 +7,29 @@ Each svebcomponents package remains in beta. Its API may change before 1.0.
 
 ## Runtime requirements
 
-| Runtime                | Requirement                      |
-| ---------------------- | -------------------------------- |
-| Node                   | 20.19 or newer                   |
-| Svelte                 | 5.x with the runes component API |
-| Browser builds         | custom elements and shadow DOM   |
-| Server-rendered output | declarative shadow DOM           |
+| Runtime                | Requirement                                                             |
+| ---------------------- | ----------------------------------------------------------------------- |
+| Node                   | 20.19 or newer for the runtime, subject to your host’s own requirements |
+| Svelte                 | 5.55.7 or newer in the Svelte 5 series for builds and SSR               |
+| Browser builds         | custom elements and shadow DOM                                          |
+| Server-rendered output | declarative shadow DOM                                                  |
 
 svebcomponents does not support Svelte 4 or the legacy component API.
 
+The build CLI requires Node 22.18 or newer on the 22.x line, or Node 24.11
+and above. Its bundler, tsdown, sets this requirement. Use Node 24 for
+development in this repository.
+
 ## Package peers
 
-| Package                        | Peer dependencies                                                                             |
-| ------------------------------ | --------------------------------------------------------------------------------------------- |
-| `@svebcomponents/build`        | none                                                                                          |
-| `@svebcomponents/auto-options` | `svelte ^5`                                                                                   |
-| `@svebcomponents/ssr`          | `svelte ^5`; optional `vite ^6 \|\| ^7 \|\| ^8`, `tsdown >=0.22`, and `rolldown >=1.0.0-beta` |
-| `@svebcomponents/ssr-vue`      | `vue ^3.5`; optional `vite ^6 \|\| ^7 \|\| ^8`                                                |
-| `@svebcomponents/ssr-react`    | `react ^19`                                                                                   |
-| `@svebcomponents/ssr-astro`    | `astro ^5`                                                                                    |
+| Package                        | Peer dependencies                                                                                      |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `@svebcomponents/build`        | `svelte ^5.55.7`                                                                                       |
+| `@svebcomponents/auto-options` | `svelte ^5`                                                                                            |
+| `@svebcomponents/ssr`          | `svelte ^5.55.7` with optional `vite ^6 \|\| ^7 \|\| ^8`, `tsdown >=0.22`, and `rolldown >=1.0.0-beta` |
+| `@svebcomponents/ssr-vue`      | `vue ^3.5` with optional `vite ^6 \|\| ^7 \|\| ^8`                                                     |
+| `@svebcomponents/ssr-react`    | `react ^19`                                                                                            |
+| `@svebcomponents/ssr-astro`    | `astro ^5 \|\| ^7` with optional `vite ^6 \|\| ^8`                                                     |
 
 `@svebcomponents/utils` has no peer dependencies. The public packages install
 it as a dependency.
@@ -38,7 +42,7 @@ it as a dependency.
   `CustomElement` component. React 18 cannot pass custom-element properties and
   events with the React 19 behavior.
 - [Next.js](/server-rendering/nextjs/) App Router uses the React adapter.
-- [Vue 3.5](/server-rendering/vue/) and [Astro 5](/server-rendering/astro/) use
+- [Vue 3.5](/server-rendering/vue/) and [Astro 5 and 7](/server-rendering/astro/) use
   host-specific Vite plugins and wrappers.
 
 ## Async server rendering

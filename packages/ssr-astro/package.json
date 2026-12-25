@@ -44,7 +44,8 @@
     "./component": "./CustomElement.astro"
   },
   "peerDependencies": {
-    "astro": "^5.0.0"
+    "astro": "^5.0.0 || ^7.0.0",
+    "vite": "^6.0.0 || ^8.0.0"
   },
   "devDependencies": {
     "@svebcomponents/eslint-config": "workspace:*",
@@ -73,5 +74,10 @@
     "svelte",
     "web-components",
     "ssr"
-  ]
+  ],
+  "peerDependenciesMeta": {
+    "vite": {
+      "optional": true
+    }
+  }
 }
