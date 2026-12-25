@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { parseSync, Visitor, type ESTree } from "rolldown/utils";
+import MagicString from "magic-string";
 
 import type { UserConfig } from "tsdown";
 
@@ -46,54 +48,49 @@ const HTML_ELEMENT_PROPERTIES = new Set([
 
 export const DECLARATION_FILE_NAME = "custom-elements.d.ts";
 
-const escapeRegExp = (text: string): string =>
-  text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-
 /**
- * String and template literals appearing in type text. Their contents are
- * values, not type references, so name rewriting must skip them.
- */
-const STRING_LITERAL = /"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`/g;
-
-/**
- * Rewrites references to a component's locally declared types so several
- * components can contribute to one declaration file without colliding.
- *
- * A type declared inside `Button.svelte` is file-scoped in the source but
- * module-scoped once inlined here, so `Detail` becomes `Button$Detail`. Only
- * whole-word matches of names we actually inlined are rewritten.
- *
- * Literals are stepped over rather than rewritten. A literal type whose value
- * happens to spell a local type name (`type Mode = "Detail" | "summary"`
- * alongside `interface Detail`) would otherwise be corrupted into
- * `"Button$Detail"` — a type consumers cannot satisfy with the value the
- * component actually accepts.
- *
- * All names are matched in one alternation rather than replaced one after
- * another, so an already-rewritten name can never be rewritten again (which
- * `Button$Button` would otherwise do for a local type sharing the prefix).
+ * Qualify only type references and their declarations. A textual replacement
+ * also changes unrelated member names, literals and comments, and misses
+ * valid TypeScript names containing "$" or non-ASCII characters.
  */
 const qualifyLocalTypes = (
   text: string,
   localTypeNames: Set<string>,
   prefix: string,
+  referenced: Set<string>,
+  isDeclaration = false,
 ): string => {
-  if (localTypeNames.size === 0) return text;
-  const names = new RegExp(
-    `\\b(?:${[...localTypeNames].map(escapeRegExp).join("|")})\\b`,
-    "g",
-  );
-  const qualify = (segment: string) =>
-    segment.replace(names, (name) => `${prefix}$${name}`);
-
-  let result = "";
-  let index = 0;
-  for (const literal of text.matchAll(STRING_LITERAL)) {
-    result += qualify(text.slice(index, literal.index));
-    result += literal[0];
-    index = literal.index + literal[0].length;
-  }
-  return result + qualify(text.slice(index));
+  const wrapper = isDeclaration ? "" : "type __Type = ";
+  const { program } = parseSync("types.ts", wrapper + text);
+  const output = new MagicString(text);
+  const qualify = (node: { name: string; start: number }) => {
+    if (node.start < wrapper.length) return;
+    referenced.add(node.name);
+    if (localTypeNames.has(node.name)) {
+      output.prependLeft(node.start - wrapper.length, `${prefix}$`);
+    }
+  };
+  const reference = (node: ESTree.TSTypeName) => {
+    while (node.type === "TSQualifiedName") node = node.left;
+    if (node.type === "Identifier") qualify(node);
+  };
+  new Visitor({
+    TSInterfaceDeclaration: (node) => qualify(node.id),
+    TSTypeAliasDeclaration: (node) => qualify(node.id),
+    TSInterfaceHeritage: ({ expression }) => {
+      while (
+        expression.type === "MemberExpression" &&
+        expression.object.type !== "Super"
+      )
+        expression = expression.object;
+      if (expression.type === "Identifier") qualify(expression);
+    },
+    TSTypeReference: (node) => reference(node.typeName),
+    TSTypeQuery: (node) => {
+      if (node.exprName.type !== "TSImportType") reference(node.exprName);
+    },
+  }).visit(program);
+  return output.toString();
 };
 
 /**
@@ -120,6 +117,8 @@ const rewriteSpecifier = (
  * the common indent is measured across the remaining lines.
  */
 const dedent = (text: string): string => {
+  // Whitespace in a multiline template literal is part of the type.
+  if (text.includes("`")) return text;
   const [first, ...rest] = text.split("\n");
   if (rest.length === 0) return text;
   const indents = rest
@@ -134,7 +133,7 @@ const jsDocBlock = (
   indent: string,
 ): string => {
   if (!description) return "";
-  const lines = description.split("\n");
+  const lines = description.replaceAll("*/", "*&#47;").split("\n");
   if (lines.length === 1) return `${indent}/** ${lines[0]} */\n`;
   return `${indent}/**\n${lines
     .map((line) => `${indent} * ${line}`)
@@ -171,58 +170,44 @@ const buildComponentDeclaration = (
   const { tagName, className, metadata } = component;
   const componentDir = path.dirname(path.resolve(packageRoot, component.path));
   const localTypeNames = new Set(metadata.localTypes.map((type) => type.name));
-  const qualify = (text: string) =>
-    qualifyLocalTypes(text, localTypeNames, className);
+  const referenced = new Set<string>();
+  const signatures = new Map<string, string>();
+  const qualify = (text: string) => {
+    const cached = signatures.get(text);
+    if (cached !== undefined) return cached;
+    const result = qualifyLocalTypes(
+      text,
+      localTypeNames,
+      className,
+      referenced,
+    );
+    signatures.set(text, result);
+    return result;
+  };
 
-  // Only inline the local types the emitted signatures actually reach, so an
-  // internal helper (most often the `Props` interface itself, which no emitted
-  // signature names) stays out of the public declarations. Reachability is
-  // followed to a fixpoint: an inlined type may in turn reference another.
-  const surfaceText = [
-    ...metadata.props.map((prop) => prop.typeText ?? ""),
-    ...metadata.events.map((event) => event.detailTypeText ?? ""),
-  ].join("\n");
-
-  const reachable = new Set<string>();
-  let changed = true;
-  while (changed) {
-    changed = false;
+  // A local type may pull in further declarations. Set iteration visits
+  // newly discovered references once and naturally stops on cycles.
+  for (const prop of metadata.props) if (prop.typeText) qualify(prop.typeText);
+  for (const event of metadata.events)
+    if (event.detailTypeText) qualify(event.detailTypeText);
+  const preamble: string[] = [];
+  for (const name of referenced) {
     for (const type of metadata.localTypes) {
-      if (reachable.has(type.name)) continue;
-      const searchText = [
-        surfaceText,
-        // a type's own text always contains its own name, so it must not vote
-        // for itself — only already-reachable types can pull it in
-        ...metadata.localTypes
-          .filter(
-            (other) => reachable.has(other.name) && other.name !== type.name,
-          )
-          .map((other) => other.text),
-      ].join("\n");
-      if (new RegExp(`\\b${type.name}\\b`).test(searchText)) {
-        reachable.add(type.name);
-        changed = true;
+      if (type.name === name) {
+        preamble.push(
+          qualifyLocalTypes(
+            dedent(type.text),
+            localTypeNames,
+            className,
+            referenced,
+            true,
+          ),
+        );
       }
     }
   }
-
-  const preamble = metadata.localTypes
-    .filter((type) => reachable.has(type.name))
-    .map((type) => qualify(dedent(type.text)));
-
-  // an import is needed when one of the names it binds appears in any type we
-  // are about to emit
-  const emittedTypeText = [
-    ...metadata.props.map((prop) => prop.typeText ?? ""),
-    ...metadata.events.map((event) => event.detailTypeText ?? ""),
-    ...preamble,
-  ].join("\n");
   const imports = metadata.imports
-    .filter((entry) =>
-      entry.names.some((name) =>
-        new RegExp(`\\b${name}\\b`).test(emittedTypeText),
-      ),
-    )
+    .filter((entry) => entry.names.some((name) => referenced.has(name)))
     .map((entry) =>
       rewriteSpecifier(entry.text, entry.source, componentDir, outputDir),
     );
@@ -361,7 +346,7 @@ export const renderCoreDeclarations = (
       const entries = declaration.eventMap
         .map(
           (event) =>
-            `${jsDocBlock(event.description, "  ")}  "${event.name}": CustomEvent<${event.detail}>;`,
+            `${jsDocBlock(event.description, "  ")}  ${JSON.stringify(event.name)}: CustomEvent<${event.detail}>;`,
         )
         .join("\n");
       sections.push(
@@ -414,7 +399,7 @@ export const renderCoreDeclarations = (
       const members = declaration.templateMembers
         .map(
           (member) =>
-            `${jsDocBlock(member.description, "  ")}  "${member.name}"?: ${member.type};`,
+            `${jsDocBlock(member.description, "  ")}  ${JSON.stringify(member.name)}?: ${member.type};`,
         )
         .join("\n");
       sections.push(
@@ -427,7 +412,7 @@ export const renderCoreDeclarations = (
       const members = declaration.propertyMembers
         .map(
           (member) =>
-            `${jsDocBlock(member.description, "  ")}  "${member.name}"?: ${member.type};`,
+            `${jsDocBlock(member.description, "  ")}  ${JSON.stringify(member.name)}?: ${member.type};`,
         )
         .join("\n");
       sections.push(
@@ -440,7 +425,7 @@ export const renderCoreDeclarations = (
       const handlers = declaration.eventMap
         .map(
           (event) =>
-            `${jsDocBlock(event.description, "  ")}  "on${event.name}"?: (event: CustomEvent<${event.detail}>) => void;`,
+            `${jsDocBlock(event.description, "  ")}  ${JSON.stringify("on" + event.name)}?: (event: CustomEvent<${event.detail}>) => void;`,
         )
         .join("\n");
       sections.push(
@@ -454,7 +439,7 @@ export const renderCoreDeclarations = (
     `declare global {\n  interface HTMLElementTagNameMap {\n${declarations
       .map(
         (declaration) =>
-          `    "${declaration.tagName}": ${declaration.className}Element;`,
+          `    ${JSON.stringify(declaration.tagName)}: ${declaration.className}Element;`,
       )
       .join("\n")}\n  }\n}`,
     "",
@@ -479,11 +464,14 @@ const declarationFileFor = (
     `${path.basename(entry, path.extname(entry))}.d.ts`,
   );
 
-/** The runtime default export of a directly compiled custom element entry. */
+/**
+ * Svelte exports its component function. Its `.element` property holds the
+ * custom element constructor that the browser registers.
+ */
 export const renderComponentDefaultExport = (
   component: AnalyzedComponentFile,
 ): string =>
-  `declare const ${component.className}: {\n  new (): ${component.className}Element;\n};\n\nexport default ${component.className};`;
+  `declare const ${component.className}: {\n  readonly element: { new (): ${component.className}Element };\n};\n\nexport default ${component.className};`;
 
 /**
  * Renders the `svelte/elements` augmentation that teaches Svelte templates
@@ -512,34 +500,34 @@ export const renderSvelteAugmentation = (
     buildComponentDeclaration(component, outputDir, packageRoot),
   );
 
+  // Reuse the exported interfaces. Copying their members here would leak
+  // references to module-private types (local declarations and imports) from
+  // the sibling .d.ts. Custom attributes and handlers take precedence over
+  // built-in members such as `title` and `onchange`.
+  const imports = new Set<string>();
   const entries = declarations.map((declaration) => {
-    const members = [
-      ...declaration.templateMembers.map(
-        (member) =>
-          `${jsDocBlock(member.description, "      ")}      "${member.name}"?: ${member.type};`,
-      ),
-      ...declaration.propertyMembers.map(
-        (member) =>
-          `${jsDocBlock(member.description, "      ")}      "${member.name}"?: ${member.type};`,
-      ),
-      ...declaration.eventMap.map(
-        (event) =>
-          `${jsDocBlock(event.description, "      ")}      "on${event.name}"?: (event: CustomEvent<${event.detail}>) => void;`,
-      ),
-    ].join("\n");
-    return `    "${declaration.tagName}": __SvebHTMLAttributes<${declaration.className}Element> & {\n${members}\n    };`;
-  });
+    const { className, tagName } = declaration;
+    const element = `${className}Element`;
+    const html = `__SvebHTMLAttributes<${element}>`;
+    imports.add(element);
+    const members: string[] = [];
+    if (declaration.templateMembers.length)
+      members.push(`${className}Attributes`);
+    if (declaration.propertyMembers.length) members.push(`${className}Props`);
+    if (declaration.eventMap.length) members.push(`${className}EventHandlers`);
+    for (const member of members) imports.add(member);
 
-  const elementTypes = declarations
-    .map((declaration) => `${declaration.className}Element`)
-    .join(", ");
+    const custom = members.join(" & ");
+    const type = custom ? `Omit<${html}, keyof (${custom})> & ${custom}` : html;
+    return `    ${JSON.stringify(tagName)}: ${type};`;
+  });
 
   return [
     "// Svelte template types generated by @svebcomponents/build. Do not edit.",
     "// Loading this file requires svelte, so it is kept out of the package's",
     "// main declarations — see https://svebcomponents.dev/guides/framework-types/",
     'import type { HTMLAttributes as __SvebHTMLAttributes } from "svelte/elements";',
-    `import type { ${elementTypes} } from "${declarationSpecifier}";`,
+    `import type { ${[...imports].join(", ")} } from ${JSON.stringify(declarationSpecifier)};`,
     "",
     'declare module "svelte/elements" {',
     "  interface SvelteHTMLElements {",
@@ -760,30 +748,28 @@ export const warnAboutExposure = async (
    */
   unreferencedSvelteTypes: string[] = [],
 ): Promise<void> => {
-  let packageJson: Record<string, unknown>;
-  try {
-    packageJson = JSON.parse(
-      await fs.readFile(path.resolve(cwd, "package.json"), "utf8"),
-    ) as Record<string, unknown>;
-  } catch {
-    return;
-  }
-
+  const value = await readPackageJson(cwd);
+  if (!value || typeof value !== "object") return;
+  const packageJson = value as Record<string, unknown>;
   const missing: string[] = [];
-
-  if (typeof packageJson["customElements"] !== "string") {
+  const manifestPath = packageJson["customElements"];
+  if (
+    typeof manifestPath !== "string" ||
+    path.posix.normalize(manifestPath) !== MANIFEST_FILE_NAME
+  ) {
     missing.push(`  "customElements": "${MANIFEST_FILE_NAME}"`);
   }
 
   const files = packageJson["files"];
   if (Array.isArray(files)) {
-    const listed = files.map(String);
-    const covered = listed.some(
-      (entry) =>
-        entry === MANIFEST_FILE_NAME ||
-        entry === "*" ||
-        MANIFEST_FILE_NAME.startsWith(entry.replace(/\/?\*+$/, "")),
-    );
+    let covered = false;
+    for (const entry of files) {
+      if (typeof entry !== "string") continue;
+      const pattern = entry.replace(/^!/, "").replace(/^\.\//, "");
+      if (path.posix.matchesGlob(MANIFEST_FILE_NAME, pattern)) {
+        covered = !entry.startsWith("!");
+      }
+    }
     if (!covered) {
       missing.push(`  "files": [..., "${MANIFEST_FILE_NAME}"]`);
     }

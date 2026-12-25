@@ -1,5 +1,10 @@
 import { test, expect, assert } from "vitest";
-import "../../dist/client/index.js";
+import Component from "@svebcomponents/e2e.basic";
+
+test("the component exposes its registered constructor on .element", () => {
+  expect(Component.element).toBe(customElements.get("simple-component"));
+  expect(new Component.element()).toBeInstanceOf(HTMLElement);
+});
 
 interface Props {
   title: string;

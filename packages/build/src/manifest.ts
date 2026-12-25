@@ -1,5 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { parseSync, Visitor } from "rolldown/utils";
+import { parse } from "svelte/compiler";
 
 import {
   analyzeComponent,
@@ -36,7 +38,8 @@ export const classNameFromTag = (tagName: string): string =>
     .split("-")
     .filter((segment) => segment.length > 0)
     .map((segment) => segment.charAt(0).toUpperCase() + segment.slice(1))
-    .join("");
+    .join("")
+    .replace(/[^$\p{ID_Continue}]/gu, "_");
 
 const entryPaths = (entry: UserConfig["entry"]): string[] => {
   if (typeof entry === "string") return [entry];
@@ -47,8 +50,71 @@ const entryPaths = (entry: UserConfig["entry"]): string[] => {
   return [];
 };
 
-const IMPORT_SPECIFIER =
-  /(?:from|import)\s*\(?\s*["']([^"']+)["']|require\(\s*["']([^"']+)["']\s*\)/g;
+// Read actual module references. Searching raw Svelte markup also matches
+// comments, documentation examples, type-only imports and unrelated text.
+const runtimeImports = (file: string, code: string): string[] => {
+  const sources: string[] = [];
+  const collect = (script: string) => {
+    const { program } = parseSync("script.ts", script);
+    new Visitor({
+      ImportDeclaration(node) {
+        if (node.importKind === "type") return;
+        if (
+          node.specifiers.length &&
+          node.specifiers.every(
+            (item) =>
+              item.type === "ImportSpecifier" && item.importKind === "type",
+          )
+        )
+          return;
+        sources.push(node.source.value);
+      },
+      ExportNamedDeclaration(node) {
+        if (!node.source || node.exportKind === "type") return;
+        if (
+          node.specifiers.length &&
+          node.specifiers.every((item) => item.exportKind === "type")
+        )
+          return;
+        sources.push(node.source.value);
+      },
+      ExportAllDeclaration(node) {
+        if (node.exportKind !== "type") sources.push(node.source.value);
+      },
+      ImportExpression({ source }) {
+        if (source.type === "Literal" && typeof source.value === "string")
+          sources.push(source.value);
+      },
+      CallExpression({ callee, arguments: args }) {
+        const [arg] = args;
+        if (
+          callee.type === "Identifier" &&
+          callee.name === "require" &&
+          arg?.type === "Literal" &&
+          typeof arg.value === "string"
+        )
+          sources.push(arg.value);
+      },
+    }).visit(program);
+  };
+  if (file.endsWith(".svelte")) {
+    try {
+      const ast = parse(code.replace(/^\uFEFF/, " "), { modern: true });
+      for (const script of [ast.module, ast.instance]) {
+        if (!script) continue;
+        // Svelte attaches source offsets to ESTree Program nodes.
+        const { start, end } = script.content as typeof script.content & {
+          start: number;
+          end: number;
+        };
+        collect(code.slice(start, end));
+      }
+    } catch {
+      // analyzeComponentFiles reports unparseable components separately.
+    }
+  } else collect(code);
+  return sources;
+};
 
 /**
  * Resolves a relative import specifier to a file on disk, trying the
@@ -109,8 +175,11 @@ export const findComponentSourcesForEntry = async (
 
   while (queue.length > 0) {
     const file = queue.pop();
-    if (file === undefined || seen.has(file)) continue;
-    seen.add(file);
+    if (file === undefined) continue;
+    // Canonical identity stops cycles through symlinked directories.
+    const real = await fs.realpath(file);
+    if (seen.has(real)) continue;
+    seen.add(real);
 
     if (file.endsWith(".svelte")) {
       components.add(file);
@@ -125,11 +194,11 @@ export const findComponentSourcesForEntry = async (
       continue;
     }
 
-    for (const match of code.matchAll(IMPORT_SPECIFIER)) {
-      const specifier = match[1] ?? match[2];
-      if (!specifier || !specifier.startsWith(".")) continue;
+    for (const specifier of runtimeImports(file, code)) {
+      if (!specifier.startsWith(".")) continue;
       const resolved = await resolveRelativeImport(file, specifier);
-      if (resolved && !seen.has(resolved)) queue.push(resolved);
+      if (resolved && /\.(?:svelte|[cm]?[jt]sx?)$/.test(resolved))
+        queue.push(resolved);
     }
   }
 
@@ -332,10 +401,20 @@ export const emitManifest = async (
   const components = await analyzeComponentFiles(cwd, sources);
   if (components.length === 0) return components;
 
-  await fs.writeFile(
-    path.resolve(cwd, MANIFEST_FILE_NAME),
-    `${JSON.stringify(buildManifest(components), null, 2)}\n`,
-    "utf8",
-  );
+  // The manifest lives outside the cleaned output directories. Replace
+  // its directory entry atomically so an existing symlink or hard link
+  // cannot redirect writes into another file.
+  const staging = await fs.mkdtemp(path.join(cwd, ".svebcomponents-manifest-"));
+  try {
+    const file = path.join(staging, MANIFEST_FILE_NAME);
+    await fs.writeFile(
+      file,
+      `${JSON.stringify(buildManifest(components), null, 2)}\n`,
+      "utf8",
+    );
+    await fs.rename(file, path.resolve(cwd, MANIFEST_FILE_NAME));
+  } finally {
+    await fs.rm(staging, { recursive: true, force: true });
+  }
   return components;
 };

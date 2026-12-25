@@ -58,7 +58,8 @@ pnpm build
 svebcomponents also writes `custom-elements.json` and DOM type augmentations.
 The `./svelte` subpath is a type export. Svelte apps import it for template
 types. Browser consumers use the component's `default` entry; SSR integrations
-use the matching `/ssr` entry.
+use the matching `/ssr` entry. The default component export exposes the
+registered custom element constructor as `Component.element`.
 See [Configure package outputs](https://svebcomponents.dev/publishing/).
 
 ### Entry mapping
@@ -159,5 +160,8 @@ matrix, generated file tree, and compiler steps.
 
 - Export inference accepts paths under `./dist/client/`.
 - Each inferred basename must match one `.svelte`, `.ts`, or `.js` source.
+- The generated declarations retain type imports. If a public prop or event
+  references a type from a relative import, include that file in your npm
+  package. Check the packed files with `pnpm pack --dry-run` before publishing.
 - A package with colliding renderer names must set `ssrEntryFileName` for each
   component.
