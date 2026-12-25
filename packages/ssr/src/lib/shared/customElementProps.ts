@@ -1,5 +1,29 @@
+import { isReservedHostProp } from "@svebcomponents/utils";
+
 // Shared between the client wrapper component and its tests — must therefore
 // not import anything svelte-client- or svelte-server-specific.
+
+/**
+ * Props a host wrapper uses for its own plumbing rather than passing to the
+ * custom element. Excluded defensively: every current wrapper already strips
+ * these before calling, but a wrapper that forwards a raw prop bag should not
+ * be able to leak them into the rendered element.
+ *
+ * `__proto__`, `constructor` and `prototype` join them for a different reason:
+ * assigning one of those keys does not store a prop. `__proto__` goes through
+ * the inherited accessor and *reparents* the props object; the other two
+ * shadow names the object already inherits. The blast radius is that one
+ * object — `Object.prototype` is untouched, so this is prop injection rather
+ * than prototype pollution — but a prop that silently isn't a prop is worth
+ * refusing outright.
+ */
+export const RESERVED_PROP_NAMES = new Set([
+  "_tagName",
+  "children",
+  "__proto__",
+  "constructor",
+  "prototype",
+]);
 
 /**
  * Whether a wrapper prop has to be assigned as a JavaScript property rather
@@ -62,10 +86,13 @@ export const partitionProps = (
   const properties: Record<string, unknown> = {};
 
   for (const name of Object.keys(props)) {
+    if (RESERVED_PROP_NAMES.has(name)) continue;
+    const value = props[name];
+    if (isReservedHostProp(name, value)) continue;
     if (mustBeSetAsProperty(name)) {
-      properties[name] = props[name];
+      properties[name] = value;
     } else {
-      attributes[name] = props[name];
+      attributes[name] = value;
     }
   }
 

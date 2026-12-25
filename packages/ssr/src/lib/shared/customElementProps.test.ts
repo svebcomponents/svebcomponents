@@ -82,6 +82,24 @@ describe("partitionProps", () => {
     expect(Object.keys(properties)).toEqual(["threadData", "fetchedAt"]);
   });
 
+  test("omits wrapper and reserved keys without changing either prototype", () => {
+    const { attributes, properties } = partitionProps({
+      ["__proto__"]: { injected: true },
+      constructor: "forged",
+      prototype: {},
+      _tagName: "forged",
+      innerHTML: "omit",
+      outerHTML: "omit",
+      onclick: "omit",
+      children: "forged",
+      real: 1,
+    });
+    expect(attributes).toStrictEqual({ real: 1 });
+    expect(properties).toStrictEqual({});
+    expect(Object.getPrototypeOf(attributes)).toBe(Object.prototype);
+    expect(Object.getPrototypeOf(properties)).toBe(Object.prototype);
+  });
+
   test("returns empty halves for an empty prop bag", () => {
     expect(partitionProps({})).toEqual({ attributes: {}, properties: {} });
   });

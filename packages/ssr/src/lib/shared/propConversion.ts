@@ -63,7 +63,7 @@ export const propValueToAttributeValue = (
   switch (propDefinition.type) {
     case SvelteCustomElementPropType.Array:
     case SvelteCustomElementPropType.Object:
-      return JSON.stringify(value);
+      return JSON.stringify(value) ?? null;
     case SvelteCustomElementPropType.Boolean:
       return value ? "" : null;
     case SvelteCustomElementPropType.Number:

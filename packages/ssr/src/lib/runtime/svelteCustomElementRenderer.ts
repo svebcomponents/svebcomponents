@@ -1,8 +1,10 @@
-import { ElementRenderer, type RenderInfo } from "@lit-labs/ssr";
+import type { RenderInfo } from "@lit-labs/ssr";
+import { ElementRenderer } from "@lit-labs/ssr/lib/element-renderer.js";
 import type { ThunkedRenderResult } from "@lit-labs/ssr/lib/render-result.js";
 import type { Component } from "svelte";
 import { render } from "svelte/server";
 
+import { RENDER_MODE, type HostRenderInfo } from "./renderInfo.js";
 import {
   propValueToAttributeValue,
   renderSsrAttribute,
@@ -41,13 +43,13 @@ export type SsrPrepare = (
  * that is *always* thenable — even for fully synchronous components. Its
  * `head`/`body` getters render synchronously and throw svelte's
  * `await_invalid` error only when the component performs genuinely
- * asynchronous work. Preferring the getters keeps synchronous components
- * renderable through the sync wrapper (`collectResultSync`); only genuinely
- * async components fall back to the promise path, which requires the async
- * wrapper.
+ * asynchronous work. Only probe those getters when a synchronous result is
+ * required or an external caller (e.g. Lit) hasn't indicated a preference.
+ * Probing first on an async host starts the same component twice.
  */
 const tryRenderSync = (
   result: PromiseLike<SvelteRenderResult>,
+  mode: HostRenderInfo[typeof RENDER_MODE],
 ): SvelteRenderResult | undefined => {
   try {
     const { head, body } = result as unknown as SvelteRenderResult;
@@ -57,7 +59,11 @@ const tryRenderSync = (
     // a plain promise (no sync getters) — must be awaited
     return undefined;
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("await_invalid")) {
+    if (
+      mode === undefined &&
+      error instanceof Error &&
+      /^await_invalid(?:\n|$)/.test(error.message)
+    ) {
       return undefined;
     }
     // genuine render errors must not be swallowed
@@ -65,9 +71,8 @@ const tryRenderSync = (
   }
 };
 
-export interface SvelteClientCustomElement {
-  new (): Omit<SvelteClientCustomElement, "new">;
-  attributes: Record<string, string>;
+/** The generated element instance required by the server renderer. */
+export interface SvelteClientCustomElement extends HTMLElement {
   attributeChangedCallback: (
     name: string,
     oldValue: string | null,
@@ -79,7 +84,6 @@ export interface SvelteClientCustomElement {
    * component props should reflect to host attributes during SSR.
    */
   ["$$p_d"]: Record<string, SvelteCustomElementPropDefinition>;
-  ["$$c"]: Component;
 }
 
 // Base class for svelte custom element renderers
@@ -87,8 +91,6 @@ export class SvelteCustomElementRenderer
   extends ElementRenderer
   implements ElementRenderer
 {
-  private readonly svelteClientCustomElement: SvelteClientCustomElement;
-
   /**
    * Lit's `ElementRenderer` exposes the element instance it is rendering, and
    * its host attributes live on it. Assigning it here is what keeps this
@@ -101,7 +103,7 @@ export class SvelteCustomElementRenderer
    * `setAttribute` only stores the value, leaving this class free to drive
    * `attributeChangedCallback` on its own terms.
    */
-  override readonly element: HTMLElement;
+  override readonly element: SvelteClientCustomElement;
 
   constructor(
     private svelteSsrComponent: Component,
@@ -124,8 +126,7 @@ export class SvelteCustomElementRenderer
     private prepare?: SsrPrepare,
   ) {
     super(tagName);
-    this.svelteClientCustomElement = new SvelteClientCustomElementCtor();
-    this.element = this.svelteClientCustomElement as unknown as HTMLElement;
+    this.element = new SvelteClientCustomElementCtor();
   }
 
   /**
@@ -154,13 +155,10 @@ export class SvelteCustomElementRenderer
    * server, so that is the only shape it needs to handle.
    */
   private get attributeEntries(): [string, string][] {
-    return Array.from(
-      this.element.attributes as unknown as ArrayLike<{
-        name: string;
-        value: string;
-      }>,
-      (attr): [string, string] => [attr.name, attr.value],
-    );
+    return Array.from(this.element.attributes, (attr): [string, string] => [
+      attr.name,
+      attr.value,
+    ]);
   }
 
   override setAttribute(name: string, value: string) {
@@ -168,8 +166,9 @@ export class SvelteCustomElementRenderer
     // pipeline stringifies attribute values before calling this, and our
     // Server.svelte wrapper routes non-string values through `setProperty`.
     name = name.toLowerCase();
+    const oldValue = this.element.getAttribute(name);
     this.element.setAttribute(name, value);
-    this.svelteClientCustomElement.attributeChangedCallback(name, value, value);
+    this.element.attributeChangedCallback(name, oldValue, value);
   }
 
   /**
@@ -186,11 +185,7 @@ export class SvelteCustomElementRenderer
       return;
     }
     this.element.removeAttribute(name);
-    this.svelteClientCustomElement.attributeChangedCallback(
-      name,
-      oldValue,
-      null,
-    );
+    this.element.attributeChangedCallback(name, oldValue, null);
   }
 
   override renderAttributes(): ThunkedRenderResult {
@@ -219,7 +214,7 @@ export class SvelteCustomElementRenderer
     ) {
       return;
     }
-    this.svelteClientCustomElement.$$d[name] = value;
+    this.element.$$d[name] = value;
     this.richPropNames.add(name);
     this.reflectPropertyToAttribute(name, value);
   }
@@ -234,18 +229,21 @@ export class SvelteCustomElementRenderer
     if (!this.hydrationHostComponent || this.richPropNames.size === 0) {
       return "";
     }
-    const richProps: Record<string, unknown> = {};
+    // Serialize separately. A cyclic value must not drop unrelated props,
+    // and a callback named toJSON is a prop, never a serializer for the bag.
+    const entries: string[] = [];
     for (const name of this.richPropNames) {
-      richProps[name] = this.svelteClientCustomElement.$$d[name];
+      try {
+        const value = this.element.$$d[name];
+        if (typeof value === "function") continue;
+        const json = JSON.stringify(value);
+        if (json !== undefined) entries.push(JSON.stringify(name) + ":" + json);
+      } catch {
+        // This prop cannot cross the JSON handoff.
+      }
     }
-    let json: string;
-    try {
-      json = JSON.stringify(richProps);
-    } catch {
-      // non-serializable props (functions, cycles): fall back to hydration
-      // without them — worst case is svelte's recovery re-mount
-      return "";
-    }
+    if (entries.length === 0) return "";
+    const json = "{" + entries.join(",") + "}";
     // escape `<` so `</script>` or `<!--` inside values cannot break parsing
     return `<script type="application/json" data-svebcomponents-ssr-props>${json.replaceAll("<", "\\u003C")}</script>`;
   }
@@ -254,39 +252,44 @@ export class SvelteCustomElementRenderer
     return [
       () => {
         const preparation = this.prepare?.({
-          props: Object.freeze({ ...this.svelteClientCustomElement.$$d }),
+          props: Object.freeze({ ...this.element.$$d }),
           setProperty: (name, value) => this.setProperty(name, value),
         });
 
         if (isPromiseLike<void>(preparation)) {
           return Promise.resolve(preparation).then(() =>
-            this.renderPreparedShadow(renderInfo),
+            this.renderPreparedShadow("async"),
           );
         }
 
-        return this.renderPreparedShadow(renderInfo);
+        return this.renderPreparedShadow(
+          (renderInfo as HostRenderInfo)[RENDER_MODE],
+        );
       },
     ];
   }
 
   /** Renders after any component-specific server preparation has completed. */
-  private renderPreparedShadow(_renderInfo: RenderInfo): ThunkedRenderResult {
+  private renderPreparedShadow(
+    mode: HostRenderInfo[typeof RENDER_MODE],
+  ): ThunkedRenderResult {
     return [
       () => {
         const result = (this.hydrationHostComponent
           ? render(this.hydrationHostComponent, {
               props: {
                 __component: this.svelteSsrComponent,
-                __propDefinitions: this.svelteClientCustomElement.$$p_d,
-                __initialProps: { ...this.svelteClientCustomElement.$$d },
+                __propDefinitions: this.element.$$p_d,
+                __initialProps: { ...this.element.$$d },
               },
             })
           : render(this.svelteSsrComponent, {
-              props: this.svelteClientCustomElement.$$d,
+              props: this.element.$$d,
             })) as unknown as
           SvelteRenderResult | PromiseLike<SvelteRenderResult>;
         if (isPromiseLike<SvelteRenderResult>(result)) {
-          const syncResult = tryRenderSync(result);
+          const syncResult =
+            mode === "async" ? undefined : tryRenderSync(result, mode);
           if (syncResult) {
             return [
               syncResult.head,
@@ -306,7 +309,7 @@ export class SvelteCustomElementRenderer
   }
 
   private reflectPropertyToAttribute(name: string, value: unknown) {
-    const propDefinition = this.svelteClientCustomElement.$$p_d[name];
+    const propDefinition = this.element.$$p_d[name];
     if (!propDefinition?.reflect) {
       return;
     }

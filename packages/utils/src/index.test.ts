@@ -4,6 +4,7 @@ import {
   findScriptContentStart,
   isKebabCase,
   kebabize,
+  filterHostProps,
 } from "./index";
 
 describe("kebabize", () => {
@@ -112,5 +113,41 @@ describe("findScriptContentStart", () => {
         attributes: [{ end: 17 }, { end: attributeEnd }],
       }),
     ).toBe(code.indexOf("let a"));
+  });
+});
+
+test("filters inline handlers and raw HTML but preserves listeners and ordinary values", () => {
+  const onClick = () => {};
+  expect(
+    filterHostProps({
+      onClick,
+      on: "yes",
+      "data-onclick": "ok",
+      online: true,
+      once: "yes",
+      only: "mobile",
+      onboarding: "step-1",
+      oncustomevent: "not a browser handler",
+      onfocus: "omit",
+      ontouchstart: "omit",
+      onPointerDown: "omit",
+      ononline: "omit",
+      ONLOAD: "omit",
+      innerHTML: "omit",
+      outerHTML: "omit",
+      dangerouslySetInnerHTML: { __html: "omit" },
+      ["__proto__"]: {},
+      constructor: {},
+      prototype: {},
+    }),
+  ).toStrictEqual({
+    onClick,
+    on: "yes",
+    "data-onclick": "ok",
+    online: true,
+    once: "yes",
+    only: "mobile",
+    onboarding: "step-1",
+    oncustomevent: "not a browser handler",
   });
 });

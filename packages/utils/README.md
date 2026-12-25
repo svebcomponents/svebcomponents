@@ -20,6 +20,12 @@ import {
 } from "@svebcomponents/utils";
 ```
 
+The adapters use `isReservedHostProp(name, value)` and
+`filterHostProps(props)` to omit prototype keys, raw HTML setters and
+string values for browser event handler attributes such as `onclick` (props
+that only start with "on", like `online` or `once`, are kept). Application code still chooses trusted
+prop names and validates values for their intended use.
+
 These helpers form an internal boundary between the build and SSR packages.
 Their behavior follows the needs of those packages and may change before 1.0.
 

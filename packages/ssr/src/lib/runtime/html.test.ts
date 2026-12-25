@@ -1,5 +1,14 @@
 import { expect, test, describe } from "vitest";
-import { isValidCustomElementTagName } from "./html";
+import { isValidCustomElementTagName, renderSsrAttribute } from "./html";
+
+test.each(["", "a<b", "a=b", "a/b", "a b", "a\u0000b", "a\u007fb", "a'b"])(
+  "rejects invalid attribute name %j",
+  (name) => {
+    expect(() => renderSsrAttribute(name, "value")).toThrow(
+      "Invalid SSR attribute name",
+    );
+  },
+);
 
 describe("isValidCustomElementTagName", () => {
   test("accepts valid custom element tag names", () => {
@@ -35,4 +44,9 @@ describe("isValidCustomElementTagName", () => {
       expect(isValidCustomElementTagName(reservedName)).toBe(false);
     },
   );
+});
+
+test("omits event attribute strings on direct Lit rendering paths", () => {
+  expect(renderSsrAttribute("oNcLiCk", "omit")).toBe("");
+  expect(renderSsrAttribute("on", "value")).toBe(' on="value"');
 });

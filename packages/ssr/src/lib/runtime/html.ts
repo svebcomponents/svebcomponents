@@ -1,3 +1,4 @@
+import { isReservedHostProp } from "@svebcomponents/utils";
 // eslint-disable-next-line svelte/no-svelte-internal -- Reuse Svelte's SSR attribute serializer instead of maintaining our own escaping rules.
 import { attr } from "svelte/internal/server";
 
@@ -9,7 +10,7 @@ export {
   type SvelteCustomElementPropDefinition,
 } from "../shared/propConversion.js";
 
-const invalidAttributeNameCharsRegex = /[\s"'>/=]/;
+const invalidAttributeNameCharsRegex = /[\s"'<>/=]/;
 
 /**
  * Reject characters that cannot appear in HTML attribute names.
@@ -38,7 +39,7 @@ export const renderSsrAttribute = (name: string, value: string) => {
     throw new Error(`Invalid SSR attribute name: ${name}`);
   }
 
-  // Svelte's attr helper signature is attr(name, value, is_boolean). Passing
-  // `true` with `is_boolean=true` emits a bare boolean attribute, e.g. ` enabled`.
+  if (isReservedHostProp(name, value)) return "";
+  // Keep the attribute present for empty strings, including boolean flags.
   return value === "" ? attr(name, true, true) : attr(name, value);
 };

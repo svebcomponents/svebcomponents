@@ -1,3 +1,4 @@
+import { filterHostProps } from "@svebcomponents/utils";
 import { BROWSER } from "esm-env";
 import { defineComponent, h, type VNode } from "vue";
 
@@ -49,7 +50,7 @@ export const CustomElementWrapper = defineComponent({
       // `<template shadowrootmode>` into the element's shadow root and
       // removed it from the light DOM, so the client tree deliberately omits
       // it: what Vue hydrates against is the post-parse child list.
-      return () => h(tag, attrs, [...lightDomChildren()]);
+      return () => h(tag, filterHostProps(attrs), [...lightDomChildren()]);
     }
 
     return renderCustomElement(tag, attrs).then(

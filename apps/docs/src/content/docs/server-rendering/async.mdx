@@ -34,7 +34,7 @@ const prepare: SsrPrepare = ({ props, setProperty }) => {
   if (props.profile !== undefined) return;
 
   return loadProfile().then((profile) => {
-    setProperty("profile", profile);
+    setProperty("profile", { displayName: profile.displayName });
   });
 };
 
@@ -46,6 +46,10 @@ props before Svelte renders. In a hydratable build, the server renderer
 serializes JSON-compatible rich values for the generated element extension, so
 hydration starts with the same data. Functions, symbols, and cyclic objects
 cannot cross this handoff.
+
+Treat every value passed to `setProperty()` as public, even if the component
+never displays it. The browser can read the hydration payload. Return only
+the fields the component needs and keep credentials in the server hook.
 
 Keep the synchronous return when the host already supplied the value. Hosts
 that cannot await can still render that request through their synchronous

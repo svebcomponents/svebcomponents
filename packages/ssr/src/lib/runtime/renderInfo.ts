@@ -2,6 +2,12 @@ import type { RenderInfo } from "@lit-labs/ssr";
 
 import type { ElementRendererCtor } from "./types.js";
 
+// Svelte's lazy sync getters and its async thenable run independent renders.
+// Tell our renderer which one the host will actually consume. Lit callers
+// outside this package omit the hint and retain automatic detection.
+export const RENDER_MODE = Symbol.for("@svebcomponents/ssr/render-mode");
+export type HostRenderInfo = RenderInfo & { [RENDER_MODE]?: "sync" | "async" };
+
 /**
  * Builds a valid Lit `RenderInfo` for rendering one custom element.
  *
@@ -18,7 +24,9 @@ import type { ElementRendererCtor } from "./types.js";
  */
 export const createRenderInfo = (
   elementRenderers: ElementRendererCtor[],
-): RenderInfo => ({
+  mode: "sync" | "async",
+): HostRenderInfo => ({
+  [RENDER_MODE]: mode,
   elementRenderers: elementRenderers as RenderInfo["elementRenderers"],
   // The element being rendered is pushed by the caller when it needs to appear
   // as its own children's host; for a single element render the stacks simply

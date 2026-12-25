@@ -159,9 +159,17 @@ exports contain Svelte source.
 - The Svelte transform treats valid dashed names as custom elements.
 - Async rendering uses Svelte's experimental async compiler mode.
 - Lit Labs SSR remains experimental, so upstream contracts may change.
-- Svelte's serializer escapes generated markup, and the project tests tag,
-  attribute-name, and attribute-value paths. The maintainers have not
-  commissioned an independent security audit of the output.
+- The renderer and bundler use Svelte internals. Test the generated server
+  entry and hydrate a real page when upgrading Svelte.
+- Use only trusted components, renderers and raw HTML. Select prop names
+  explicitly before passing in user data. The host must escape attribute
+  values. Escaping does not validate URLs, CSS or raw markup.
+- Host wrappers omit raw HTML setters, prototype keys and string-valued
+  names beginning with `on` (case-insensitive, longer than two characters).
+  Use functions for event listeners. For a string such as an online status,
+  use an attribute name like `data-status`.
+- Hydration data is public, including prepared values that never appear in
+  the visible component. Keep secrets and private records on the server.
 
 Start with the [server rendering overview](https://svebcomponents.dev/server-rendering/)
 or open the package for your host framework.
