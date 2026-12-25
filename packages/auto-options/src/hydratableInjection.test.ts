@@ -80,6 +80,14 @@ ${component}`;
   expect(result.code).toContain('title: {attribute: "title"');
 });
 
+test("leaves a callback-only component with a custom extend untouched", async () => {
+  const code = `<svelte:options customElement={{ extend: (Class) => Class }} />
+<script lang="ts">
+  let { callback }: { callback: () => void } = $props();
+</script>`;
+  expect(await transform(code)).toBeNull();
+});
+
 test("injects extend even when the component has no props", async () => {
   const propless = `<script lang="ts">
   const doubled = 2 * 2;
@@ -193,4 +201,24 @@ test("injects the imports after a multiline script tag with generics", async () 
       filename: svelteId,
     }),
   ).not.toThrow();
+});
+
+test.each([
+  '<svelte:options customElement="my-card" /><p>hello</p>',
+  '<svelte:options customElement={{tag: "my-card"}} /><script module lang="ts">const value: number = 1;</script><p>{value}</p>',
+])(
+  "hydrates tagged components without an instance script: %s",
+  async (code) => {
+    const result = await transform(code);
+    assert(result);
+    expect(result.code).toContain("@svebcomponents/ssr/hydration");
+    const { compile } = await import("svelte/compiler");
+    const compiled = compile(result.code, { customElement: true });
+    expect(compiled.js.code).toContain("__svebcomponentsHydratable(");
+    expect(await autoOptions().transform(code, svelteId)).toBeNull();
+  },
+);
+
+test("does not add scripts to static untagged children", async () => {
+  expect(await transform("<p>hi</p>")).toBeNull();
 });

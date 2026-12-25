@@ -22,7 +22,7 @@ export const autoOptions = ({
 }: AutoOptionsPluginOptions = {}) => {
   return {
     name: "svebcomponents:auto-options",
-    enforce: "pre",
+    enforce: "pre" as const,
 
     async transform(code: string, id: string) {
       if (!id.endsWith(".svelte")) {
@@ -36,11 +36,9 @@ export const autoOptions = ({
       const { props, svelteOptions, scriptContentStart, hasPropsDeclaration } =
         analysis;
 
-      // without a script there are no props to expose, and no instance script
-      // to inject the hydration import into, so we skip processing altogether
-      if (scriptContentStart === null) {
-        return null;
-      }
+      // A tagged component can be entirely static and still needs the
+      // hydration extension to adopt its server-rendered shadow root.
+      if (scriptContentStart === null && !analysis.tagName) return null;
 
       // without props there is nothing to infer — but a hydratable component
       // still needs its `extend` injected

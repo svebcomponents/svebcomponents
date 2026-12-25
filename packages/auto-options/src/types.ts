@@ -17,18 +17,17 @@ export interface InferredSvelteOptionProps {
   [propName: string]: SvelteOptionProp;
 }
 
-// SOMEDAY: we have no types for the typescript AST yet, probably should pull in a library to get them
-// ... but for now I'll just write my own
+// Svelte exposes ESTree types. Describe the subset of TypeScript nodes
+// consumed by the analyzer without adding a parser dependency.
 export interface TypedVariableDeclarator extends VariableDeclarator {
   id: VariableDeclarator["id"] & {
-    typeAnnotation: TypeAnnotation;
+    typeAnnotation?: TypeAnnotation;
   };
 }
 
 interface Identifier extends AST.BaseNode {
   type: "Identifier";
-  // this could either be a builtin type or a user defined type
-  name: "Array" | "Record" | string;
+  name: string;
 }
 
 interface TSTypeReference extends AST.BaseNode {
@@ -38,22 +37,29 @@ interface TSTypeReference extends AST.BaseNode {
 
 interface TSStringKeyword extends AST.BaseNode {
   type: "TSStringKeyword";
-  typeName: Identifier;
 }
 
 interface TSNumberKeyword extends AST.BaseNode {
   type: "TSNumberKeyword";
-  typeName: Identifier;
 }
 
 interface TSBooleanKeyword extends AST.BaseNode {
   type: "TSBooleanKeyword";
-  typeName: Identifier;
 }
 
 interface TSArrayType extends AST.BaseNode {
-  type: "TSArrayType";
-  typeName: Identifier;
+  type: "TSArrayType" | "TSTupleType";
+}
+
+interface TSParenthesizedType extends AST.BaseNode {
+  type: "TSParenthesizedType";
+  typeAnnotation: Type;
+}
+
+interface TSTypeOperator extends AST.BaseNode {
+  type: "TSTypeOperator";
+  operator: string;
+  typeAnnotation: Type;
 }
 
 interface Literal extends AST.BaseNode {
@@ -63,16 +69,16 @@ interface Literal extends AST.BaseNode {
 
 interface TSLiteralType extends AST.BaseNode {
   type: "TSLiteralType";
-  literal?: Literal;
+  literal?: Literal | { type: "UnaryExpression"; argument: Literal };
 }
 
 interface TSTypeLiteral extends AST.BaseNode {
   type: "TSTypeLiteral";
-  members: PropertySignature[];
+  members: TypeMember[];
 }
 
-interface TSUnionType extends AST.BaseNode {
-  type: "TSUnionType";
+interface TSCompoundType extends AST.BaseNode {
+  type: "TSUnionType" | "TSIntersectionType";
   types: Type[];
 }
 
@@ -94,36 +100,51 @@ interface TypeAnnotation extends AST.BaseNode {
 
 interface TypeAliasDeclaration extends AST.BaseNode {
   type: "TSTypeAliasDeclaration";
+  id: Identifier;
   typeAnnotation: Type;
 }
 
-interface PropertySignature extends AST.BaseNode {
-  type: "TSPropertySignature";
-  key: Identifier;
-  typeAnnotation: TypeAnnotation;
+export interface PropSignature extends AST.BaseNode {
+  type: "TSPropertySignature" | "TSMethodSignature";
+  key: Identifier | Literal;
+  computed: boolean;
+  optional?: boolean;
+  kind?: string;
+  typeAnnotation?: TypeAnnotation;
 }
+
+type TypeMember =
+  | PropSignature
+  | {
+      type:
+        | "TSIndexSignature"
+        | "TSCallSignatureDeclaration"
+        | "TSConstructSignatureDeclaration";
+    };
 
 interface InterfaceBody extends AST.BaseNode {
   type: "TSInterfaceBody";
-  body: PropertySignature[];
+  body: TypeMember[];
 }
 
 export interface InterfaceDeclaration extends AST.BaseNode {
   type: "TSInterfaceDeclaration";
   id: Identifier;
-  // SOMEDAY: if we go really advanced we should probably handle generics here too..
+  extends?: { expression: Identifier; typeArguments?: unknown }[];
   body: InterfaceBody;
 }
 
 export type Type =
   | TSTypeReference
+  | TSParenthesizedType
+  | TSTypeOperator
   | TSArrayType
   | TSStringKeyword
   | TSNumberKeyword
   | TSTypeLiteral
   | TSLiteralType
   | TSBooleanKeyword
-  | TSUnionType
+  | TSCompoundType
   | TSFunctionType
   | TSNullKeyword
   | TSUndefinedKeyword;

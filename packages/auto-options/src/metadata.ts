@@ -1,10 +1,11 @@
 import { walk } from "zimmerframe";
 import type {
   PrimitiveType,
+  PropSignature,
   TypeDeclaration,
   TypedVariableDeclarator,
 } from "./types.js";
-import { resolvePropsTypeMembers } from "./inferProps.js";
+import { propKey } from "./inferProps.js";
 
 export interface PropMetadata {
   name: string;
@@ -76,13 +77,13 @@ export interface ComponentMetadata {
   events: EventMetadata[];
   cssProperties: CssPropertyMetadata[];
   /**
-   * Interfaces and type aliases declared in the instance script. Generated
+   * Interfaces and type aliases declared in either script. Generated
    * declarations inline these, since a type named in `typeText` is otherwise
    * out of scope wherever the declaration is emitted.
    */
   localTypes: LocalTypeDeclaration[];
   /**
-   * Imports from the instance script that a referenced type may resolve
+   * Imports from either script that a referenced type may resolve
    * through. Generated declarations re-emit the ones they actually need.
    */
   imports: TypeImport[];
@@ -181,7 +182,11 @@ const jsDocOf = (node: unknown): ParsedJsDoc | null => {
   const comments = (
     node as { leadingComments?: { type: string; value: string }[] }
   ).leadingComments;
-  const block = comments?.filter((comment) => comment.type === "Block").at(-1);
+  const block = comments
+    ?.filter(
+      (comment) => comment.type === "Block" && comment.value.startsWith("*"),
+    )
+    .at(-1);
   return block ? parseJsDoc(block.value) : null;
 };
 
@@ -199,7 +204,7 @@ export const extractComponentDescription = (
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- svelte AST comment nodes are not exposed in the public AST types
     Comment(node: any, context: { next: () => void }) {
       const data = typeof node.data === "string" ? node.data.trim() : "";
-      if (found.length === 0 && data.startsWith("@component")) {
+      if (found.length === 0 && /^@component(?:\s|$)/.test(data)) {
         found.push(parseJsDoc(data.replace(/^@component/, "")));
       }
       context.next();
@@ -220,8 +225,7 @@ export const extractComponentDescription = (
  */
 export const extractPropDocs = (
   code: string,
-  propsDeclaration: TypedVariableDeclarator | undefined,
-  typeDeclarations: TypeDeclaration[],
+  members: Map<string, PropSignature>,
 ): Map<
   string,
   { description?: string; typeText?: string; optional: boolean }
@@ -230,30 +234,25 @@ export const extractPropDocs = (
     string,
     { description?: string; typeText?: string; optional: boolean }
   >();
-  if (!propsDeclaration) return docs;
-  const members = resolvePropsTypeMembers(propsDeclaration, typeDeclarations);
-  if (!members) return docs;
-
-  for (const member of members) {
-    const name = member.key.name;
-    if (typeof name !== "string") continue;
+  for (const [name, member] of members) {
     const parsed = jsDocOf(member);
-    // `typeAnnotation.typeAnnotation` is the type node itself; slicing the
-    // original source keeps the author's spelling (`MyDetail`, `"a" | "b"`)
-    // rather than a structurally expanded form
-    const typeNode = (
-      member as unknown as {
-        typeAnnotation?: { typeAnnotation?: { start?: number; end?: number } };
-      }
-    ).typeAnnotation?.typeAnnotation;
-    const typeText =
-      typeof typeNode?.start === "number" && typeof typeNode?.end === "number"
-        ? code.slice(typeNode.start, typeNode.end)
-        : undefined;
+    const typeNode = member.typeAnnotation?.typeAnnotation;
+    let typeText = typeNode
+      ? code.slice(typeNode.start, typeNode.end)
+      : undefined;
+    if (member.type === "TSMethodSignature" && member.typeAnnotation) {
+      // A method's annotation describes its return value. Retain the
+      // parameter list (including generics) for the emitted property type.
+      const params = code
+        .slice(member.key.end, member.typeAnnotation.start)
+        .replace(/^\s*\?\s*/, "")
+        .trim();
+      typeText = `${params} => ${typeText}`;
+    }
     docs.set(name, {
       ...(parsed?.description ? { description: parsed.description } : {}),
       ...(typeText ? { typeText } : {}),
-      optional: (member as unknown as { optional?: boolean }).optional === true,
+      optional: member.optional === true,
     });
   }
   return docs;
@@ -271,14 +270,16 @@ export const extractPropDefaults = (
   const pattern = propsDeclaration?.id;
   if (!pattern || pattern.type !== "ObjectPattern") return defaults;
   for (const property of pattern.properties) {
-    if (property.type !== "Property" || !("name" in property.key)) continue;
+    if (property.type !== "Property" || property.computed) continue;
+    const name = propKey(property.key);
+    if (!name) continue;
     const value = property.value;
     if (value.type !== "AssignmentPattern") continue;
     const right = value.right as { start?: number; end?: number };
     if (typeof right.start !== "number" || typeof right.end !== "number") {
       continue;
     }
-    defaults.set(String(property.key.name), code.slice(right.start, right.end));
+    defaults.set(name, code.slice(right.start, right.end));
   }
   return defaults;
 };
@@ -367,7 +368,10 @@ export const extractEvents = (code: string, root: unknown): EventMetadata[] => {
       const callee = node.callee;
       if (
         callee?.type === "MemberExpression" &&
-        callee.property?.name === "dispatchEvent" &&
+        (callee.computed
+          ? callee.property?.type === "Literal" &&
+            callee.property.value === "dispatchEvent"
+          : callee.property?.name === "dispatchEvent") &&
         isHostReceiver(callee.object)
       ) {
         const argument = node.arguments?.[0];
@@ -408,31 +412,21 @@ export const extractEvents = (code: string, root: unknown): EventMetadata[] => {
 };
 
 /**
- * Captures the interfaces and type aliases declared in the instance script,
+ * Captures the interfaces and type aliases declared in either script,
  * verbatim, so generated declarations can inline the ones they reference.
  */
 export const extractLocalTypes = (
   code: string,
   typeDeclarations: TypeDeclaration[],
 ): LocalTypeDeclaration[] => {
-  const types: LocalTypeDeclaration[] = [];
-  for (const declaration of typeDeclarations) {
-    const name = "id" in declaration ? declaration.id.name : undefined;
-    const span = declaration as unknown as { start?: number; end?: number };
-    if (
-      typeof name !== "string" ||
-      typeof span.start !== "number" ||
-      typeof span.end !== "number"
-    ) {
-      continue;
-    }
-    types.push({ name, text: code.slice(span.start, span.end) });
-  }
-  return types;
+  return typeDeclarations.map((declaration) => ({
+    name: declaration.id.name,
+    text: code.slice(declaration.start, declaration.end),
+  }));
 };
 
 /**
- * Captures the instance script's imports along with the names they bind, so a
+ * Captures a script's imports along with the names they bind, so a
  * generated declaration can re-emit exactly the ones a referenced type needs.
  */
 export const extractTypeImports = (
@@ -465,7 +459,41 @@ export const extractTypeImports = (
   return imports;
 };
 
-const CSS_VAR_REFERENCE = /var\(\s*(--[\w-]+)\s*(?:,\s*([^)]*))?\)/g;
+// Skip strings, comments and escaped characters while matching parentheses.
+// A fallback can itself be a function, including another var() reference.
+const CSS_VALUE_TOKEN =
+  /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\/\*[\s\S]*?\*\/|\\.|(?<![\w-])var\(|[()]/gi;
+
+const collectCssVariables = (
+  value: string,
+  referenced: Map<string, string | undefined>,
+) => {
+  type Span = { start: number; end?: number };
+  const stack: (Span | undefined)[] = [];
+  const variables: Span[] = [];
+  for (const token of value.matchAll(CSS_VALUE_TOKEN)) {
+    const text = token[0];
+    if (text === ")") {
+      const current = stack.pop();
+      if (current) current.end = token.index;
+    } else if (text === "(" || text.toLowerCase() === "var(") {
+      const current =
+        text === "(" ? undefined : { start: token.index + text.length };
+      stack.push(current);
+      if (current) variables.push(current);
+    }
+  }
+
+  for (const { start, end } of variables) {
+    if (end === undefined) continue;
+    const body = value.slice(start, end);
+    const comma = body.indexOf(",");
+    const name = (comma === -1 ? body : body.slice(0, comma)).trim();
+    if (!/^--[\w-]+$/.test(name) || referenced.has(name)) continue;
+    const fallback = comma === -1 ? undefined : body.slice(comma + 1).trim();
+    referenced.set(name, fallback || undefined);
+  }
+};
 
 /**
  * Collects the CSS custom properties a component reads but does not define
@@ -490,17 +518,7 @@ export const extractCssProperties = (css: unknown): CssPropertyMetadata[] => {
         declared.add(property);
       }
       const value = typeof node.value === "string" ? node.value : "";
-      for (const match of value.matchAll(CSS_VAR_REFERENCE)) {
-        const name = match[1];
-        if (name === undefined) continue;
-        const fallback = match[2]?.trim();
-        if (!referenced.has(name)) {
-          referenced.set(
-            name,
-            fallback && fallback.length > 0 ? fallback : undefined,
-          );
-        }
-      }
+      collectCssVariables(value, referenced);
       context.next();
     },
   });
