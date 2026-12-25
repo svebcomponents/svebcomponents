@@ -5,6 +5,7 @@
     "build": "turbo build",
     "dev": "turbo watch dev",
     "check": "turbo check",
+    "check:packages": "node scripts/check-packages.mjs",
     "lint": "turbo lint",
     "fix": "turbo fix",
     "test": "turbo test",

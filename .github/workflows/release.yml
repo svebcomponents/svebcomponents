@@ -35,7 +35,7 @@ jobs:
           cache: "pnpm"
 
       - name: install deps
-        run: pnpm install
+        run: pnpm install --frozen-lockfile
 
       - name: install playwright chromium
         run: pnpm --filter "@svebcomponents/e2e.basic" exec playwright install --with-deps chromium

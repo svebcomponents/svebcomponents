@@ -7,7 +7,8 @@
         "^build"
       ],
       "outputs": [
-        "dist"
+        "dist/**",
+        "custom-elements.json"
       ]
     },
     "lint": {

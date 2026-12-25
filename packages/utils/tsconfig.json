@@ -1,4 +1,7 @@
 {
   "extends": "@svebcomponents/typescript-config/base",
-  "include": ["src/**/*"]
+  "include": ["src/**/*"],
+  "compilerOptions": {
+    "declarationMap": false
+  }
 }

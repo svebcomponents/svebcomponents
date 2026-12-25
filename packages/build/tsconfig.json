@@ -1,7 +1,8 @@
 {
   "extends": "@svebcomponents/typescript-config/base",
   "compilerOptions": {
-    "types": ["node", "vite/client"]
+    "types": ["node", "vite/client"],
+    "declarationMap": false
   },
   "include": ["src/**/*.ts"],
   "exclude": ["src/fixtures"]
